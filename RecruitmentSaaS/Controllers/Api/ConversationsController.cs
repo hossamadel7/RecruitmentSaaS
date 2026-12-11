@@ -18,6 +18,7 @@ namespace RecruitmentSaaS.Controllers.Api
     {
         private const int PageSize = 30;
         private const int MessagePageSize = 40;
+        private const string BlockedContactError = "العميل محظور — فك الحظر قبل إرسال أي رسالة";
 
         private readonly RecruitmentCrmContext _context;
         private readonly IWhatsAppCloudApiService _cloudApi;
@@ -71,6 +72,7 @@ namespace RecruitmentSaaS.Controllers.Api
             [FromQuery] bool unreadOnly = false,
             [FromQuery] string? outcome = null,
             [FromQuery] string? search = null,
+            [FromQuery] bool blockedOnly = false,
             [FromQuery] int page = 1,
             [FromQuery] int? pageSize = null)
         {
@@ -81,6 +83,7 @@ namespace RecruitmentSaaS.Controllers.Api
             var query = _context.WhatsAppConversations.AsNoTracking().AsQueryable();
 
             query = query.ApplyVisibility(await VisibilityAsync());
+            query = blockedOnly ? query.Where(c => c.Contact.IsBlocked) : query.Where(c => !c.Contact.IsBlocked);
 
             if (accountId.HasValue)
                 query = query.Where(c => c.WhatsAppAccountId == accountId.Value);
@@ -155,6 +158,7 @@ namespace RecruitmentSaaS.Controllers.Api
                     AssignedSalesAgentId = c.AssignedSalesAgentId,
                     AssignedAiSalesAgentId = c.AssignedAiSalesAgentId,
                     AssignedSalesAgentName = c.AssignedSalesAgent != null ? c.AssignedSalesAgent.FullName : null,
+                    IsBlocked = c.Contact.IsBlocked,
                     Status = c.Status,
                     LeadStage = c.LeadStage,
                     UnreadCount = c.UnreadCount,
@@ -213,6 +217,7 @@ namespace RecruitmentSaaS.Controllers.Api
                 AssignedSalesAgentId = conversation.AssignedSalesAgentId,
                 AssignedAiSalesAgentId = conversation.AssignedAiSalesAgentId,
                 AssignedSalesAgentName = conversation.AssignedSalesAgent?.FullName,
+                IsBlocked = conversation.Contact.IsBlocked,
                 Status = conversation.Status,
                 LeadStage = conversation.LeadStage,
                 LostReason = conversation.LostReason,
@@ -388,6 +393,7 @@ namespace RecruitmentSaaS.Controllers.Api
             if (conversation == null) return NotFound();
             if (!await CanSeeAsync(conversation))
                 return Forbid();
+            if (conversation.Contact.IsBlocked) return BadRequest(new { error = BlockedContactError });
             if (await WindowClosesAtAsync(conversation.Id) == null)
                 return BadRequest(new { error = WindowClosedError });
 
@@ -508,6 +514,7 @@ namespace RecruitmentSaaS.Controllers.Api
             if (target == null || source == null) return NotFound(new { error = "المحادثة غير موجودة" });
             if (!await CanSeeAsync(target) || !await CanSeeAsync(source))
                 return Forbid();
+            if (target.Contact.IsBlocked) return BadRequest(new { error = BlockedContactError });
 
             var original = await _context.WhatsAppMessages.AsNoTracking()
                 .FirstOrDefaultAsync(m => m.Id == dto.MessageId && m.ConversationId == source.Id, ct);
@@ -621,6 +628,7 @@ namespace RecruitmentSaaS.Controllers.Api
             if (conversation == null) return NotFound();
             if (!await CanSeeAsync(conversation))
                 return Forbid();
+            if (conversation.Contact.IsBlocked) return BadRequest(new { error = BlockedContactError });
             if (await WindowClosesAtAsync(conversation.Id) == null)
                 return BadRequest(new { error = WindowClosedError });
 
@@ -818,6 +826,61 @@ namespace RecruitmentSaaS.Controllers.Api
             return Ok(new { success = true, leadMoved });
         }
 
+        // ── POST /api/conversations/{id}/block ───────────────────────────────
+        // Cloud API cannot block at WhatsApp level. This CRM block rejects every outbound path,
+        // hides the contact from the working inbox, and keeps future inbound messages in the archive.
+        [HttpPost("{id:guid}/block")]
+        public async Task<IActionResult> SetContactBlock(Guid id, [FromBody] SetContactBlockDto dto, CancellationToken ct)
+        {
+            if (!WhatsAppAuthorization.CanAssignOrTransfer(CurrentRole)) return Forbid();
+
+            var conversation = await _context.WhatsAppConversations
+                .Include(c => c.Contact)
+                .FirstOrDefaultAsync(c => c.Id == id, ct);
+            if (conversation == null) return NotFound();
+            if (!await CanSeeAsync(conversation)) return Forbid();
+            if (conversation.Contact.IsBlocked == dto.Blocked)
+                return Ok(new { conversation.Id, isBlocked = dto.Blocked });
+
+            var now = DateTime.UtcNow;
+            conversation.Contact.IsBlocked = dto.Blocked;
+            conversation.Contact.BlockedAt = dto.Blocked ? now : null;
+            conversation.Contact.BlockedByUserId = dto.Blocked ? CurrentUserId : null;
+            conversation.Contact.UpdatedAt = now;
+
+            var chats = await _context.WhatsAppConversations
+                .Where(c => c.ContactId == conversation.ContactId)
+                .ToListAsync(ct);
+            foreach (var chat in chats)
+            {
+                chat.UnreadCount = 0;
+                chat.UpdatedAt = now;
+            }
+
+            if (dto.Blocked)
+            {
+                var ids = chats.Select(c => c.Id).ToArray();
+                await _context.AiOutboundIntents
+                    .Where(i => ids.Contains(i.ConversationId) && (i.State == "Blocked" || i.State == "Queued"))
+                    .ExecuteUpdateAsync(s => s.SetProperty(i => i.State, "Invalidated")
+                        .SetProperty(i => i.ErrorCode, "ContactBlocked")
+                        .SetProperty(i => i.CompletedAt, now), ct);
+            }
+
+            _context.AuditLogs.Add(new AuditLog
+            {
+                Id = Guid.NewGuid(), ActorId = CurrentUserId, ActorType = 1,
+                EventType = dto.Blocked ? "WhatsAppContactBlocked" : "WhatsAppContactUnblocked",
+                EntityType = "WhatsAppContact", EntityId = conversation.ContactId, CreatedAt = now
+            });
+            await _context.SaveChangesAsync(ct);
+
+            foreach (var chat in chats)
+                await _notifier.ConversationUpdatedAsync(chat.Id, chat.WhatsAppAccountId, chat.AssignedSalesAgentId);
+
+            return Ok(new { conversation.Id, isBlocked = dto.Blocked });
+        }
+
         // ── POST /api/conversations/start-for-lead/{leadId} ──────────────────
         // Opens the lead's WhatsApp chat, sending the approved opening template if needed
         [HttpPost("start-for-lead/{leadId:guid}")]
@@ -894,10 +957,11 @@ namespace RecruitmentSaaS.Controllers.Api
         public async Task<IActionResult> Templates(Guid id, [FromServices] Microsoft.Extensions.Caching.Memory.IMemoryCache cache)
         {
             var conversation = await _context.WhatsAppConversations.AsNoTracking()
-                .Include(c => c.WhatsAppAccount).Include(c => c.Lead).Include(c => c.AssignedSalesAgent)
+                .Include(c => c.WhatsAppAccount).Include(c => c.Contact).Include(c => c.Lead).Include(c => c.AssignedSalesAgent)
                 .FirstOrDefaultAsync(c => c.Id == id);
             if (conversation == null) return NotFound();
             if (!await CanSeeAsync(conversation)) return Forbid();
+            if (conversation.Contact.IsBlocked) return BadRequest(new { error = BlockedContactError });
             if (await WindowClosesAtAsync(conversation.Id) != null) return BadRequest(new { error = ClosedOnlyError });
 
             var templates = await ApprovedTemplatesAsync(conversation.WhatsAppAccount, cache);
@@ -934,6 +998,7 @@ namespace RecruitmentSaaS.Controllers.Api
                 .FirstOrDefaultAsync(c => c.Id == id);
             if (conversation == null) return NotFound();
             if (!await CanSeeAsync(conversation)) return Forbid();
+            if (conversation.Contact.IsBlocked) return BadRequest(new { error = BlockedContactError });
             if (await WindowClosesAtAsync(conversation.Id) != null) return BadRequest(new { error = ClosedOnlyError });
 
             var templates = await ApprovedTemplatesAsync(conversation.WhatsAppAccount, cache);

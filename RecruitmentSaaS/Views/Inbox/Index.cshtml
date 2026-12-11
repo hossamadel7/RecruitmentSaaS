@@ -46,6 +46,10 @@
                     <button class="inbox-filter-chip" data-filter="visited">حضر للمكتب</button>
                     <button class="inbox-filter-chip" data-filter="turkey">متواجد في تركيا</button>
                     <button class="inbox-filter-chip" data-filter="lost">خسارة</button>
+                    @if (currentRole == "1" || currentRole == "7" || currentRole == "8")
+                    {
+                        <button class="inbox-filter-chip" data-filter="blocked"><i class="bi bi-slash-circle"></i> محظور</button>
+                    }
                 </div>
             </div>
 
@@ -90,6 +94,9 @@
                         <a class="window-call-btn" id="window-call-btn" href="#"><i class="bi bi-telephone-fill"></i> اتصال <span dir="ltr" id="window-call-number"></span></a>
                     </div>
                     <div class="window-closed-text"><i class="bi bi-lock-fill"></i> عدّت 24 ساعة من آخر رسالة من العميل (أو لسه ما كتبش) — واتساب مش هيسمح غير بالرسائل الجاهزة لحد ما يكتب تاني</div>
+                </div>
+                <div class="chat-window-closed" id="chat-contact-blocked" hidden>
+                    <div class="window-closed-text"><i class="bi bi-slash-circle-fill"></i> العميل محظور داخل النظام — لا رسائل ولا إشعارات ولا ردود آلية</div>
                 </div>
                 <div class="chat-composer" id="chat-composer">
                     <button type="button" class="composer-icon-btn" id="composer-attach-btn" title="إرفاق صورة أو ملف">

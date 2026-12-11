@@ -31,7 +31,8 @@ namespace RecruitmentSaaS.Controllers.Api
         {
             var isAdmin = WhatsAppAuthorization.IsAdmin(CurrentRole);
             var visibleChats = _context.WhatsAppConversations
-                .ApplyVisibility(await WhatsAppScope.ForUserAsync(_context, CurrentRole, CurrentUserId));
+                .ApplyVisibility(await WhatsAppScope.ForUserAsync(_context, CurrentRole, CurrentUserId))
+                .Where(c => !c.Contact.IsBlocked);
 
             var accountsQuery = _context.WhatsAppAccounts.AsNoTracking();
             if (!isAdmin)
@@ -53,7 +54,7 @@ namespace RecruitmentSaaS.Controllers.Api
                     AssignedSalesAgentId = a.AssignedSalesAgentId,
                     AssignedSalesAgentName = a.AssignedSalesAgent != null ? a.AssignedSalesAgent.FullName : null,
                     LastMessageAt = _context.WhatsAppConversations
-                        .Where(c => c.WhatsAppAccountId == a.Id)
+                        .Where(c => c.WhatsAppAccountId == a.Id && !c.Contact.IsBlocked)
                         .Max(c => (DateTime?)c.LastMessageAt),
                     UnreadCount = visibleChats.Count(c =>
                         c.WhatsAppAccountId == a.Id &&

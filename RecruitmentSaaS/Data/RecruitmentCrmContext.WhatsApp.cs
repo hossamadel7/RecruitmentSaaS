@@ -65,9 +65,12 @@ public partial class RecruitmentCrmContext
             entity.Property(e => e.Name).HasMaxLength(200);
             entity.Property(e => e.WhatsAppPhoneNumber).HasMaxLength(30);
             entity.Property(e => e.WhatsAppUserId).HasMaxLength(50);
+            entity.Property(e => e.IsBlocked).HasDefaultValue(false);
             entity.Property(e => e.CreatedAt).HasPrecision(0).HasDefaultValueSql("(clock_timestamp() AT TIME ZONE 'utc')");
             entity.Property(e => e.UpdatedAt).HasPrecision(0);
             entity.Property(e => e.LastSeenAt).HasPrecision(0);
+            entity.Property(e => e.BlockedAt).HasPrecision(0);
+            entity.HasIndex(e => e.IsBlocked, "IX_demorecruitment_WA_Cnt_Blocked");
         });
 
         modelBuilder.Entity<WhatsAppConversation>(entity =>

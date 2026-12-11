@@ -154,6 +154,7 @@
 
         switch (state.currentFilter) {
             case 'unread': params.set('unreadOnly', 'true'); break;
+            case 'blocked': params.set('blockedOnly', 'true'); break;
             case 'waiting': case 'followup': case 'booked': case 'visited': case 'turkey': case 'lost':
                 params.set('outcome', state.currentFilter); break;
         }
@@ -266,7 +267,7 @@
                 '<div class="conversation-row' + (c.unreadCount > 0 ? ' unread' : '') + (c.id === state.selectedConversationId ? ' selected' : '') + '" data-id="' + c.id + '">' +
                 '  <div class="conv-avatar">' + initials(name) + '</div>' +
                 '  <div class="conv-body">' +
-                '    <div class="conv-top-row"><span class="conv-name">' + esc(name) + '</span><span class="conv-time">' + listTime(c.lastMessageAt) + '</span></div>' +
+                '    <div class="conv-top-row"><span class="conv-name">' + (c.isBlocked ? '<i class="bi bi-slash-circle-fill text-danger" title="محظور"></i> ' : '') + esc(name) + '</span><span class="conv-time">' + listTime(c.lastMessageAt) + '</span></div>' +
                 '    <div class="conv-bottom-row">' +
                 '      <div class="conv-preview">' + (c.intakeStatus === 1 ? '<span class="conv-ai-badge" title="المساعد الآلي بيجمع البيانات">🤖</span>' : '') + listPreview(c) + '</div>' +
                 (c.unreadCount > 0 ? '<span class="conv-unread-badge">' + c.unreadCount + '</span>' : '') +
@@ -368,14 +369,17 @@
 
     // Lock the composer while WhatsApp's 24-hour window is closed; reopen it the moment the customer writes
     function applyWindowState(c) {
-        var closed = !c.canSendFreeText;
+        var blocked = !!c.isBlocked;
+        var closed = blocked || !c.canSendFreeText;
         var banner = document.getElementById('chat-window-closed');
+        var blockedBanner = document.getElementById('chat-contact-blocked');
         var composer = document.getElementById('chat-composer');
         if (!banner || !composer) return;
-        banner.hidden = !closed;
+        banner.hidden = blocked || !closed;
+        if (blockedBanner) blockedBanner.hidden = !blocked;
         composer.classList.toggle('is-locked', closed);
         composer.querySelectorAll('textarea, button, input').forEach(function (el) { el.disabled = closed; });
-        if (closed) {
+        if (closed && !blocked) {
             var phone = String(c.contactPhone || '').replace(/[^0-9]/g, '');
             document.getElementById('window-call-btn').href = 'tel:+' + phone;
             document.getElementById('window-call-number').textContent = '+' + phone;
@@ -454,7 +458,7 @@
 
     function renderChatHeader(c) {
         document.getElementById('chat-avatar').textContent = initials(c.contactName);
-        document.getElementById('chat-header-name').textContent = c.contactName;
+        document.getElementById('chat-header-name').textContent = (c.isBlocked ? '🚫 ' : '') + c.contactName;
         document.getElementById('chat-header-sub').textContent = c.contactPhone + (c.assignedSalesAgentName ? ' · ' + c.assignedSalesAgentName : ' · غير مخصص');
         document.getElementById('chat-header-account').textContent = c.whatsAppAccountName;
     }
@@ -1330,6 +1334,10 @@
             '</div>' +
             (c.leadCode ? '<div class="customer-field"><span class="customer-field-label">كود العميل المحتمل</span><span class="customer-field-value">' + esc(c.leadCode) + (c.leadFullName ? ' — ' + esc(c.leadFullName) : '') + '</span></div>' : '') +
 
+            (USER.canAssign ? '<div class="customer-field"><span class="customer-field-label">حظر العميل</span>' +
+            '<button type="button" id="cp-block-btn" class="btn btn-sm w-100 ' + (c.isBlocked ? 'btn-outline-success' : 'btn-outline-danger') + '">' +
+            '<i class="bi ' + (c.isBlocked ? 'bi-unlock-fill' : 'bi-slash-circle-fill') + '"></i> ' + (c.isBlocked ? 'فك الحظر' : 'حظر العميل') + '</button></div>' : '') +
+
             '<div class="panel-section-title">ملاحظات داخلية</div>' +
             '<div id="cp-notes-list"><div class="skeleton-line" style="width:80%"></div></div>' +
             '<textarea id="cp-note-input" class="form-control form-control-sm mt-2" rows="2" placeholder="أضف ملاحظة داخلية (لن تُرسل للعميل)"></textarea>' +
@@ -1393,6 +1401,24 @@
         }
 
         if (USER.canAssign) populateAgentSelect(c.assignedSalesAgentId).then(refreshDirty);
+        var blockBtn = document.getElementById('cp-block-btn');
+        if (blockBtn) blockBtn.addEventListener('click', async function () {
+            var next = !c.isBlocked;
+            if (next && !confirm('حظر العميل؟ مش هيظهر في الشغل اليومي ومش هيتبعتله أو يترد عليه من النظام.')) return;
+            blockBtn.disabled = true;
+            try {
+                await api('/api/conversations/' + c.id + '/block', { method: 'POST', body: JSON.stringify({ blocked: next }) });
+                c.isBlocked = next;
+                renderChatHeader(c);
+                applyWindowState(c);
+                renderCustomerPanel(c);
+                loadAccounts();
+                loadConversations();
+            } catch (e) {
+                blockBtn.disabled = false;
+                alert((e.body && e.body.error) || 'تعذر تغيير الحظر');
+            }
+        });
         body.addEventListener('change', function (e) {
             if (['cp-agent-select', 'cp-outcome-at'].indexOf(e.target.id) !== -1) refreshDirty();
         });

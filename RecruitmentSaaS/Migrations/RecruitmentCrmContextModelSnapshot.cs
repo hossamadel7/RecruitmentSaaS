@@ -3698,6 +3698,18 @@ namespace RecruitmentSaaS.Migrations
                         .HasColumnType("timestamp(0) without time zone")
                         .HasDefaultValueSql("(clock_timestamp() AT TIME ZONE 'utc')");
 
+                    b.Property<DateTime?>("BlockedAt")
+                        .HasPrecision(0)
+                        .HasColumnType("timestamp(0) without time zone");
+
+                    b.Property<Guid?>("BlockedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("IsBlocked")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<DateTime?>("LastSeenAt")
                         .HasPrecision(0)
                         .HasColumnType("timestamp(0) without time zone");
@@ -3724,6 +3736,8 @@ namespace RecruitmentSaaS.Migrations
 
                     b.HasIndex(new[] { "WhatsAppPhoneNumber" }, "UQ_demorecruitment_WA_Cnt_Phone")
                         .IsUnique();
+
+                    b.HasIndex(new[] { "IsBlocked" }, "IX_demorecruitment_WA_Cnt_Blocked");
 
                     b.ToTable("WhatsAppContacts", "demorecruitment");
                 });

@@ -20,5 +20,15 @@ public partial class WhatsAppContact
 
     public DateTime? LastSeenAt { get; set; }
 
+    /// <summary>
+    /// CRM-level block. Meta Cloud API has no contact-block endpoint, so inbound messages are
+    /// retained only in the blocked archive while every outbound path is rejected.
+    /// </summary>
+    public bool IsBlocked { get; set; }
+
+    public DateTime? BlockedAt { get; set; }
+
+    public Guid? BlockedByUserId { get; set; }
+
     public virtual ICollection<WhatsAppConversation> WhatsAppConversations { get; set; } = new List<WhatsAppConversation>();
 }

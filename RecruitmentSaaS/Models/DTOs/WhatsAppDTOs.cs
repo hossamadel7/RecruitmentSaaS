@@ -34,6 +34,7 @@ namespace RecruitmentSaaS.Models.DTOs
         public Guid? AssignedSalesAgentId { get; set; }
         public Guid? AssignedAiSalesAgentId { get; set; }
         public string? AssignedSalesAgentName { get; set; }
+        public bool IsBlocked { get; set; }
         public byte Status { get; set; }
         public byte LeadStage { get; set; }
         public int UnreadCount { get; set; }
@@ -139,6 +140,11 @@ namespace RecruitmentSaaS.Models.DTOs
     {
         /// <summary>Null unassigns the conversation.</summary>
         public Guid? AgentId { get; set; }
+    }
+
+    public class SetContactBlockDto
+    {
+        public bool Blocked { get; set; }
     }
 
     public class AddConversationNoteDto

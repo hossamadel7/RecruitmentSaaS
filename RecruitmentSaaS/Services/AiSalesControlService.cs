@@ -50,7 +50,8 @@ public sealed class AiSalesControlService(RecruitmentCrmContext db, IOptions<AiS
         var accountTeam = await WhatsAppScope.TeamOfAccountAsync(db, chat.WhatsAppAccountId, ct);
         if ((!conversationOnly && team != agent.TeamManagerId) || accountTeam != agent.TeamManagerId)
             throw new AiSalesValidation("Lead, account and agent must belong to the same team scope.");
-        if (lead.AssignedAiSalesAgentId != null || chat.AssignedAiSalesAgentId != null ||
+        if ((lead.AssignedAiSalesAgentId != null && lead.AssignedAiSalesAgentId != agent.Id) ||
+            (chat.AssignedAiSalesAgentId != null && chat.AssignedAiSalesAgentId != agent.Id) ||
             await db.AiLeadAssignments.AnyAsync(a => a.LeadId == leadId && a.EndedAt == null && (!conversationOnly || !a.ConversationOnly), ct))
             throw new AiSalesConflict("Already AI assigned; take over or release the current assignment first.");
         if (!conversationOnly && await db.WhatsAppConversations.AnyAsync(c => c.LeadId == leadId && c.Id != conversationId, ct))
@@ -153,6 +154,66 @@ public sealed class AiSalesControlService(RecruitmentCrmContext db, IOptions<AiS
         var control = await db.ConversationControls.SingleOrDefaultAsync(c => c.ConversationId == chat.Id, ct);
         if (control?.Controller == ConversationControllerMode.Intake)
             Change(control, ConversationControllerMode.Assisted, null, "IntakeCompleted", "Existing intake data retained; shadow only.");
+    }
+
+    /// <summary>
+    /// Routes an under-age lead to the active AI attached to this WhatsApp number. The caller owns
+    /// the conversation lock and transaction (the intake completion path).
+    /// </summary>
+    public async Task<AiSalesAgent?> TryAssignUnderAgeLockedAsync(Lead lead, WhatsAppConversation chat,
+        byte ageThreshold, string sourceReference, CancellationToken ct)
+    {
+        if (!Options.Enabled || Options.TenantId == Guid.Empty || lead.Age == null || lead.Age >= ageThreshold ||
+            lead.IsConverted || lead.IsDuplicate || lead.Status is 6 or 7 or 8 or 9 ||
+            await db.WhatsAppContacts.AsNoTracking().AnyAsync(c => c.Id == chat.ContactId && c.IsBlocked, ct))
+            return null;
+
+        var preferredAgentId = chat.AssignedAiSalesAgentId ?? lead.AssignedAiSalesAgentId;
+        var agent = preferredAgentId != null
+            ? await db.AiSalesAgents.SingleOrDefaultAsync(a => a.Id == preferredAgentId &&
+                a.TenantId == Options.TenantId && a.WhatsAppAccountId == chat.WhatsAppAccountId &&
+                !a.Paused && a.Mode == AiSalesMode.Shadow, ct)
+            : await db.AiSalesAgents
+                .Where(a => a.TenantId == Options.TenantId && a.WhatsAppAccountId == chat.WhatsAppAccountId &&
+                    !a.Paused && a.Mode == AiSalesMode.Shadow)
+                .OrderBy(a => a.CreatedAt)
+                .FirstOrDefaultAsync(ct);
+        if (agent == null) return null;
+
+        var current = await db.AiLeadAssignments.SingleOrDefaultAsync(a =>
+            a.TenantId == Options.TenantId && a.ConversationId == chat.Id && a.EndedAt == null, ct);
+        if (current == null)
+        {
+            if (await db.AiLeadAssignments.CountAsync(a => a.AgentId == agent.Id && a.EndedAt == null, ct) >= agent.MaxActiveConversations)
+                return null;
+            db.AiLeadAssignments.Add(new AiLeadAssignment
+            {
+                TenantId = Options.TenantId, LeadId = lead.Id, ConversationId = chat.Id, AgentId = agent.Id,
+                PreviousSalesId = lead.AssignedSalesId, PreviousConversationSalesId = chat.AssignedSalesAgentId,
+                Reason = "Automatic routing for lead under age threshold", SourceReference = sourceReference
+            });
+        }
+        else if (current.AgentId != agent.Id)
+        {
+            return null;
+        }
+
+        lead.AssignedAiSalesAgentId = agent.Id;
+        lead.AssignedSalesId = null;
+        lead.UpdatedAt = DateTime.UtcNow;
+        chat.AssignedAiSalesAgentId = agent.Id;
+        chat.AssignedSalesAgentId = null;
+        chat.PendingTeamManagerId = agent.TeamManagerId;
+        chat.UpdatedAt = DateTime.UtcNow;
+        chat.IntakeName ??= string.IsNullOrWhiteSpace(lead.FullName) ? null : lead.FullName;
+        chat.IntakeAge ??= lead.Age;
+        chat.IntakeJob ??= lead.InterestedJobTitle;
+
+        var control = await GetControlAsync(chat, ct);
+        if (control.Controller != ConversationControllerMode.Assisted)
+            Change(control, ConversationControllerMode.Assisted, null, "AutomaticallyAssignedUnderAge",
+                $"Lead age {lead.Age} is below threshold {ageThreshold}.");
+        return agent;
     }
 
     public async Task PauseAgentConversationsAsync(Guid agentId, Guid actorId, CancellationToken ct)

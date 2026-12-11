@@ -46,6 +46,8 @@ namespace RecruitmentSaaS.Services
 
             var now = DateTime.UtcNow;
             var contact = await _context.WhatsAppContacts.FirstOrDefaultAsync(c => c.WhatsAppPhoneNumber == waId, ct);
+            if (contact?.IsBlocked == true)
+                return new(false, null, false, "العميل محظور — فك الحظر قبل بدء المحادثة");
             if (contact == null)
             {
                 contact = new WhatsAppContact

@@ -41,6 +41,8 @@ public sealed class AiSalesDispatchService(RecruitmentCrmContext db, AiSalesCont
             ?? throw new AiSalesValidation("Draft unavailable.");
         await using var gate = await ConversationLock.AcquireAsync(db, "conversation:" + draft.ConversationId, ct);
         var chat = await db.WhatsAppConversations.AsNoTracking().SingleAsync(c => c.Id == draft.ConversationId, ct);
+        if (await db.WhatsAppContacts.AsNoTracking().AnyAsync(c => c.Id == chat.ContactId && c.IsBlocked, ct))
+            throw new AiSalesValidation("Contact is blocked.");
         RequireRelease(chat.WhatsAppAccountId, chat.Id, actor == null, draft);
         if (draft.OwnershipVersion != version || !await EligibleAsync(draft, actor == null, ct))
             throw new AiSalesConflict("A current, reviewed reply without a human escalation is required.");
@@ -95,6 +97,11 @@ public sealed class AiSalesDispatchService(RecruitmentCrmContext db, AiSalesCont
         }
         if (intent.State != "Queued") return intent;
         var chat = await db.WhatsAppConversations.Include(c => c.Contact).Include(c => c.WhatsAppAccount).SingleAsync(c => c.Id == intent.ConversationId, ct);
+        if (chat.Contact.IsBlocked)
+        {
+            intent.State = "Invalidated"; intent.ErrorCode = "ContactBlocked"; intent.CompletedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync(ct); return intent;
+        }
         var draft = await db.AiSalesDrafts.AsNoTracking().SingleAsync(d => d.Id == intent.DraftId && d.TenantId == intent.TenantId, ct);
         RequireRelease(chat.WhatsAppAccountId, chat.Id, actor == null, draft);
         if ((actor == null) != (intent.RequestedById == null) || !await EligibleAsync(draft, actor == null, ct))

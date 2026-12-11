@@ -80,6 +80,7 @@ builder.Services.AddScoped<AiSalesImprovementService>();
 builder.Services.AddScoped<AiSalesDispatchService>();
 builder.Services.AddScoped<AiAutomaticReplyService>();
 if (!isolatedValidation) builder.Services.AddHostedService<AiAutomaticReplyWorker>();
+if (!isolatedValidation) builder.Services.AddHostedService<AiUnderAgeAssignmentService>();
 builder.Services.AddScoped<AiChatLearningService>();
 builder.Services.AddScoped<AiChatFactService>();
 builder.Services.AddOptions<AiChatLearningOptions>().BindConfiguration("AiChatLearning")

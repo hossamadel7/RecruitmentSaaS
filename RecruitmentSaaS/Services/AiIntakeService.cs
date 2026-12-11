@@ -133,6 +133,7 @@ namespace RecruitmentSaaS.Services
             // What the customer just wrote (all their messages since our last reply)
             var said = string.Join(" ", fresh.Where(m => !string.IsNullOrWhiteSpace(m.TextBody)).Select(m => m.TextBody!.Trim()));
             var norm = IntakeScript.Normalize(said);
+            var asksAvailableJobs = IntakeJobAvailability.IsAvailabilityQuestion(said);
 
             if (IntakeScript.WantsPerson(norm))
             {
@@ -150,7 +151,7 @@ namespace RecruitmentSaaS.Services
             var asked = IntakeScript.IsQuestion(norm);
             string reply;
 
-            if (conversation.IntakeName != null && conversation.IntakeAge != null && conversation.IntakeJob != null)
+            if (conversation.IntakeName != null && conversation.IntakeAge != null && conversation.IntakeJob != null && !asksAvailableJobs)
             {
                 await CompleteAsync(conversation, settings, ct);
                 return;
@@ -183,6 +184,34 @@ namespace RecruitmentSaaS.Services
             }
 
             var complete = conversation.IntakeName != null && conversation.IntakeAge != null && conversation.IntakeJob != null;
+            if (asksAvailableJobs)
+            {
+                var country = IntakeJobAvailability.DetectCountry(said);
+                if (country == null)
+                {
+                    foreach (var message in history.AsEnumerable().Reverse())
+                    {
+                        if (fresh.Any(f => f.Id == message.Id) || string.IsNullOrWhiteSpace(message.TextBody)) continue;
+                        country = IntakeJobAvailability.DetectCountry(message.TextBody);
+                        if (country != null) break;
+                    }
+                }
+
+                var summary = await JobAvailabilitySummaryAsync(conversation.WhatsAppAccountId, country, ct);
+                var followUp = conversation.IntakeJob == null
+                    ? "مهنة حضرتك إيه عشان أقولك أنسب فرصة ليك؟"
+                    : conversation.IntakeName == null
+                        ? AiMessages.Get(settings, AiMessages.AskName)
+                        : conversation.IntakeAge == null
+                            ? AiMessages.Get(settings, AiMessages.AskAge)
+                            : null;
+                reply = (isFirstReply ? greeting + "\n\n" : "") + summary
+                    + (followUp == null ? "" : "\n\n" + followUp);
+                conversation.IntakeTurns++;
+                await SendAsync(conversation, reply, ct);
+                if (complete) await CompleteAsync(conversation, settings, ct);
+                return;
+            }
             if (complete && !isFirstReply)
             {
                 await CompleteAsync(conversation, settings, ct);
@@ -218,6 +247,18 @@ namespace RecruitmentSaaS.Services
 
             conversation.IntakeTurns++;
             await SendAsync(conversation, reply, ct);
+        }
+
+        private async Task<string> JobAvailabilitySummaryAsync(Guid accountId, IntakeJobAvailability.Country? country, CancellationToken ct)
+        {
+            var now = DateTime.UtcNow;
+            var facts = await _context.AiSalesKnowledge.AsNoTracking()
+                .Where(k => k.TenantId == _controls.Options.TenantId && k.WhatsAppAccountId == accountId
+                    && k.Kind == AiKnowledgeKind.Fact && k.Status == AiKnowledgeStatus.Approved
+                    && k.ValidFrom <= now && k.ValidUntil > now)
+                .OrderByDescending(k => k.ApprovedAt).Take(100)
+                .Select(k => new IntakeJobAvailability.Fact(k.Title, k.Content)).ToListAsync(ct);
+            return IntakeJobAvailability.CreateSummary(country, facts);
         }
 
         private static string? Cut(string? v, int max) => v == null ? null : (v.Trim().Length > max ? v.Trim()[..max] : v.Trim());
@@ -303,16 +344,43 @@ namespace RecruitmentSaaS.Services
 
             if (lead.AssignedAiSalesAgentId != null)
             {
-                conversation.IntakeStatus = (byte)IntakeStatus.Completed;
+                var configuredThreshold = settings.SeniorAgeThreshold == 0 ? (byte)45 : settings.SeniorAgeThreshold;
                 lead.Age ??= conversation.IntakeAge;
                 lead.InterestedJobTitle ??= conversation.IntakeJob;
-                await _controls.CompleteIntakeLockedAsync(conversation, ct);
+                var assignedAi = await _controls.TryAssignUnderAgeLockedAsync(lead, conversation, configuredThreshold,
+                    "Website lead joined WhatsApp", ct);
+                conversation.IntakeStatus = (byte)IntakeStatus.Completed;
+                if (assignedAi == null) await _controls.CompleteIntakeLockedAsync(conversation, ct);
                 await _context.SaveChangesAsync(ct);
                 return; // Phase 1 records the handoff; it never sends an AI sales reply.
             }
             await using var assignmentTransaction = await _context.Database.BeginTransactionAsync(ct);
             var threshold = settings.SeniorAgeThreshold == 0 ? (byte)45 : settings.SeniorAgeThreshold;
             var atOrAboveAge = conversation.IntakeAge != null && conversation.IntakeAge >= threshold;
+
+            if (!atOrAboveAge && conversation.IntakeAge != null)
+            {
+                lead.Age ??= conversation.IntakeAge;
+                lead.InterestedJobTitle ??= conversation.IntakeJob;
+                var aiAgent = await _controls.TryAssignUnderAgeLockedAsync(lead, conversation, threshold,
+                    "WhatsApp intake age routing", ct);
+                if (aiAgent != null)
+                {
+                    conversation.IntakeStatus = (byte)IntakeStatus.Completed;
+                    conversation.UpdatedAt = now;
+                    _context.LeadActivities.Add(new LeadActivity
+                    {
+                        Id = Guid.NewGuid(), LeadId = lead.Id, ActivityType = 8,
+                        Description = $"اتعيّن تلقائياً للمساعد الافتراضي لأن السن {conversation.IntakeAge} أقل من {threshold}",
+                        ActorType = 2, CreatedAt = now
+                    });
+                    await _context.SaveChangesAsync(ct);
+                    await assignmentTransaction.CommitAsync(ct);
+                    await _notifier.ConversationAssignedAsync(conversation.Id, conversation.WhatsAppAccountId, null, null);
+                    return;
+                }
+            }
+
             var toRotation = lead.AssignedSalesId == null
                 && conversation.IntakeAge != null
                 && (atOrAboveAge || settings.AiUnderAgeToRotation);
@@ -404,6 +472,11 @@ namespace RecruitmentSaaS.Services
         /// <summary>Send a WhatsApp text from the assistant and show it in the inbox.</summary>
         private async Task SendAsync(WhatsAppConversation conversation, string text, CancellationToken ct)
         {
+            if (await _context.WhatsAppContacts.AsNoTracking().AnyAsync(c => c.Id == conversation.ContactId && c.IsBlocked, ct))
+            {
+                _logger.LogInformation("Suppressed AI intake reply for blocked contact in conversation {ConversationId}", conversation.Id);
+                return;
+            }
             var now = DateTime.UtcNow;
             // WhatsApp only allows free text within 24 hours of the customer's last message (even for ad chats);
             // after that (e.g. the "no age after 48 hours" hand-off) Meta rejects it, so stay silent and just hand over
@@ -537,7 +610,8 @@ namespace RecruitmentSaaS.Services
 
         private static readonly string[] QuestionWords =
             { "؟", "?", "كام", "بكام", "المرتب", "مرتب", "الراتب", "راتب", "فيزا", "تاشيره", "السفر امتي", "امتي", "فين", "ليه", "ازاي", "هل ", "مصاريف", "فلوس", "تكلفه" };
-        public static bool IsQuestion(string norm) => QuestionWords.Any(w => norm.Contains(Normalize(w)));
+        public static bool IsQuestion(string norm) => IntakeJobAvailability.IsAvailabilityQuestion(norm)
+            || QuestionWords.Any(w => norm.Contains(Normalize(w)));
 
         private static readonly string[] GreetingOnly =
             { "السلام عليكم ورحمه الله وبركاته", "السلام عليكم ورحمه الله", "السلام عليكم", "سلام عليكم", "السلام", "اهلا وسهلا بكم", "اهلا وسهلا", "اهلا",

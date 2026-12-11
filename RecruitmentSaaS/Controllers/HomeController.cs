@@ -177,8 +177,8 @@ namespace RecruitmentSaaS.Controllers
             if (await _context.Leads.AnyAsync(l => phoneVariants.Contains(l.Phone)))
             {
                 var dupUrl = isSenior
-                    ? BuildWhatsAppUrl(settings, teamForm, fullName, age.Value, interestedJobTitle, referenceCode: null)
-                    : null;
+                    ? BuildWhatsAppUrl(settings, teamForm, fullName, age.Value, interestedJobTitle, referenceCode: null, aiUnderAgeRoute: false)
+                    : BuildWhatsAppUrl(settings, teamForm, fullName, age.Value, interestedJobTitle, referenceCode: null, aiUnderAgeRoute: true);
                 await RecordVisitOutcomeAsync(formVisitId, 2, null, dupUrl != null);
                 return ThankYou(dupUrl);
             }
@@ -187,7 +187,8 @@ namespace RecruitmentSaaS.Controllers
 
             // 4. مين ياخد الـ Lead
             Guid? assignedSalesId = null;
-            if (teamForm != null)
+            Guid? assignedAiSalesAgentId = null;
+            if (isSenior && teamForm != null)
             {
                 // فورم الفريق: الكبار (>= السن المحدد) يتوزعوا بالدور على تيلي سيلز الفريق،
                 // والباقي يفضلوا مع مدير الفريق بس (مش في الـ Pool)
@@ -195,7 +196,7 @@ namespace RecruitmentSaaS.Controllers
                 assignedSalesId = await LeadDistributor.NextInTeamAsync(_context, teamForm.ManagerId, isSenior);
                 Response.Cookies.Delete("sales_ref");
             }
-            else if (Request.Cookies.TryGetValue("sales_ref", out var refCookie)
+            else if (isSenior && Request.Cookies.TryGetValue("sales_ref", out var refCookie)
                 && Guid.TryParse(refCookie, out var refSalesId))
             {
                 // تحقق إن الـ User ده موجود وـ Role = 3 (TeleSales)
@@ -212,8 +213,20 @@ namespace RecruitmentSaaS.Controllers
             }
 
             // No shared pool anymore: general-form leads go straight to the next TeleSales in rotation
-            if (teamForm == null && assignedSalesId == null)
+            if (isSenior && teamForm == null && assignedSalesId == null)
                 assignedSalesId = await LeadDistributor.NextTeleSalesAsync(_context, _context.Users, LeadDistributor.AllScope);
+
+            // Every lead below the threshold belongs to the AI agent for the WhatsApp number.
+            // The durable conversation assignment is created as soon as the customer opens the chat.
+            if (!isSenior)
+            {
+                Response.Cookies.Delete("sales_ref");
+                var aiAccount = await FindWhatsAppAccountAsync(SalesWhatsAppNumber(settings, teamForm));
+                if (aiAccount != null)
+                    assignedAiSalesAgentId = await _context.AiSalesAgents.AsNoTracking()
+                        .Where(a => a.WhatsAppAccountId == aiAccount.Id && !a.Paused && a.Mode == AiSalesMode.Shadow)
+                        .OrderBy(a => a.CreatedAt).Select(a => (Guid?)a.Id).FirstOrDefaultAsync();
+            }
 
             // 5. Create Lead
             var leadId = Guid.NewGuid();
@@ -224,16 +237,16 @@ namespace RecruitmentSaaS.Controllers
             //    the incoming chat lands in the Inbox already linked to this lead and assigned to that agent.
             string? whatsAppUrl = null;
             WhatsAppHandoff? handoff = null;
-            if (isSenior)
+            if (isSenior || assignedAiSalesAgentId != null)
             {
-                var account = assignedSalesId.HasValue
+                var account = isSenior && assignedSalesId.HasValue || !isSenior && assignedAiSalesAgentId.HasValue
                     ? await FindWhatsAppAccountAsync(SalesWhatsAppNumber(settings, teamForm))
                     : null;
-                var referenceCode = account != null ? await WhatsAppHandoffCodes.GenerateUniqueAsync(_context) : null;
+                var referenceCode = isSenior && account != null ? await WhatsAppHandoffCodes.GenerateUniqueAsync(_context) : null;
 
-                whatsAppUrl = BuildWhatsAppUrl(settings, teamForm, fullName, age.Value, interestedJobTitle, referenceCode);
+                whatsAppUrl = BuildWhatsAppUrl(settings, teamForm, fullName, age.Value, interestedJobTitle, referenceCode, !isSenior);
 
-                if (account != null && referenceCode != null && whatsAppUrl != null)
+                if (isSenior && account != null && referenceCode != null && whatsAppUrl != null)
                 {
                     handoff = new WhatsAppHandoff
                     {
@@ -262,8 +275,10 @@ namespace RecruitmentSaaS.Controllers
                 Status = 1,  // New
                 Age = age,
                 InterestedJobTitle = interestedJobTitle,
+                InterestedCountry = isSenior ? "تركيا" : "عمان",
                 Notes = notes?.Trim(),
                 AssignedSalesId = assignedSalesId, // ← TeleSales — null لو مفيش ref
+                AssignedAiSalesAgentId = assignedAiSalesAgentId,
                 TeamManagerId = teamForm?.ManagerId,
                 CreatedAt = now
             });
@@ -377,7 +392,8 @@ namespace RecruitmentSaaS.Controllers
         }
 
         private static string? BuildWhatsAppUrl(LeadFormSetting? settings, TeamLeadForm? teamForm,
-                                                string fullName, byte age, string? jobTitle, string? referenceCode)
+                                                string fullName, byte age, string? jobTitle, string? referenceCode,
+                                                bool aiUnderAgeRoute)
         {
             var number = SalesWhatsAppNumber(settings, teamForm);
             if (number.Length == 0) return null;
@@ -390,12 +406,15 @@ namespace RecruitmentSaaS.Controllers
             // Matched by WhatsAppWebhookProcessor.TryConnectHandoffAsync — keep the "REF-XXXXXX" format
             if (referenceCode != null)
                 message += $"\nReference: #{referenceCode}";
+            if (aiUnderAgeRoute)
+                message += $"\n{AiUnderAgeTag}";
 
             return $"https://wa.me/{number}?text={Uri.EscapeDataString(message)}";
         }
 
         public const string DefaultSalesWhatsAppMessage =
             "السلام عليكم، أنا {name} وسجلت على موقع الفهد العربي. السن: {age} — الوظيفة المطلوبة: {job}";
+        public const string AiUnderAgeTag = "مسار عمان";
 
         // ── GET /Home/ThankYou ────────────────────────────────────────────
         public IActionResult ThankYou()

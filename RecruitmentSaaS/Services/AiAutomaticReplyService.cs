@@ -20,6 +20,7 @@ public sealed class AiAutomaticReplyService(RecruitmentCrmContext db, AiSalesCon
         var chat = await db.WhatsAppConversations.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
         if (chat?.AssignedAiSalesAgentId == null || !settings.CanReplyAutomatically(id, chat.AssignedAiSalesAgentId.Value) ||
             !release.Value.ApprovedAccountIds.Contains(chat.WhatsAppAccountId)) return;
+        if (await db.WhatsAppContacts.AsNoTracking().AnyAsync(c => c.Id == chat.ContactId && c.IsBlocked, ct)) return;
         var control = await db.ConversationControls.AsNoTracking().SingleOrDefaultAsync(c => c.ConversationId == id && c.TenantId == controls.Options.TenantId, ct);
         if (control?.Controller != ConversationControllerMode.Assisted) return;
         if (settings.AutoReplyAnyAssignedConversation && !await db.AiLeadAssignments.AnyAsync(a =>

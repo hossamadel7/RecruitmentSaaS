@@ -232,6 +232,25 @@ namespace RecruitmentSaaS.Services
             };
             _context.WhatsAppMessages.Add(message);
 
+            // Meta Cloud API has no server-side contact block. Keep the inbound message only in
+            // the blocked archive: no unread badge, realtime event, notification, intake or AI reply.
+            if (contact.IsBlocked)
+            {
+                message.ErrorCode = "ContactBlocked";
+                await _context.SaveChangesAsync(ct);
+                await inboundTransaction.CommitAsync(ct);
+                if (isNewConversation)
+                {
+                    _context.AuditLogs.Add(new AuditLog
+                    {
+                        Id = Guid.NewGuid(), ActorType = 2, EventType = "ConversationCreatedForBlockedContact",
+                        EntityType = "WhatsAppConversation", EntityId = conversation.Id, CreatedAt = now
+                    });
+                    await _context.SaveChangesAsync(ct);
+                }
+                return;
+            }
+
             conversation.UnreadCount += 1;
             conversation.LastMessageAt = whatsAppTimestamp;
             conversation.UpdatedAt = now;
@@ -298,6 +317,7 @@ namespace RecruitmentSaaS.Services
             try
             {
                 if (conversation.AssignedSalesAgentId != null || conversation.LeadId != null || string.IsNullOrEmpty(textBody)) return;
+                if (textBody.Contains(RecruitmentSaaS.Controllers.HomeController.AiUnderAgeTag, StringComparison.Ordinal)) return;
                 var at = textBody.IndexOf(RecruitmentSaaS.Controllers.HomeController.DirectWhatsAppTag, StringComparison.Ordinal);
                 if (at < 0) return;
 
@@ -340,6 +360,7 @@ namespace RecruitmentSaaS.Services
             try
             {
                 if (conversation.AssignedSalesAgentId == null) return;   // no salesperson yet — nobody to introduce
+                if (await _context.WhatsAppContacts.AsNoTracking().AnyAsync(c => c.Id == conversation.ContactId && c.IsBlocked, ct)) return;
 
                 var settings = await _context.LeadFormSettings.AsNoTracking().FirstOrDefaultAsync(ct);
                 if (settings?.WelcomeMessageEnabled != true || string.IsNullOrWhiteSpace(settings.WelcomeMessage)) return;
