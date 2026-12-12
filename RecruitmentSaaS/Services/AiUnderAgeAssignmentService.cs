@@ -32,7 +32,7 @@ public sealed class AiUnderAgeAssignmentService(IServiceScopeFactory scopes,
         var controls = scope.ServiceProvider.GetRequiredService<AiSalesControlService>();
         if (!controls.Options.Enabled || controls.Options.TenantId == Guid.Empty) return;
         var routingSince = scope.ServiceProvider.GetRequiredService<IOptions<AiSalesEngineOptions>>()
-            .Value.AutoReplySinceUtc;
+            .Value.UnderAgeRoutingSinceUtc;
         // This is a routing rule for new leads, not a bulk ownership migration of historical CRM data.
         if (routingSince == null) return;
 
