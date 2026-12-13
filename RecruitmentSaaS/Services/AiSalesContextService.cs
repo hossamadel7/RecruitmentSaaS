@@ -13,7 +13,8 @@ public sealed record AiContextMessage(Guid Id, string Speaker, string Type, stri
 public sealed record AiContextFact(Guid Id, long Version, AiKnowledgeKind Kind, string Title, string Content, DateTime ValidUntil);
 public sealed record AiCustomerContext(string? Name, byte? Age, string? Profession, byte? LeadStatus, DateTime? AppointmentDate,
     string ReviewedSummary, long MemoryVersion, AiCustomerMemoryDetails? ReviewedDetails = null);
-public sealed record AiSalesContext(AiCustomerContext Customer, AiContextMessage[] RecentMessages, AiContextFact[] Knowledge);
+public sealed record AiSalesContext(AiCustomerContext Customer, AiContextMessage[] RecentMessages, AiContextFact[] Knowledge,
+    string DestinationCountry = "غير محدد");
 
 /// <summary>Permitted CRM reads are composed by the server; the model cannot choose an arbitrary lead or SQL.</summary>
 public sealed class AiSalesContextService(RecruitmentCrmContext db)
@@ -53,6 +54,10 @@ public sealed class AiSalesContextService(RecruitmentCrmContext db)
         var candidates = await db.AiSalesKnowledge.AsNoTracking().Where(k => k.TenantId == tenant && k.WhatsAppAccountId == chat.WhatsAppAccountId
             && k.Status == AiKnowledgeStatus.Approved && k.ValidFrom <= now && k.ValidUntil > now)
             .OrderByDescending(k => k.ApprovedAt).Take(500).ToListAsync(ct);
+        var destinationCountry = ResolveDestinationCountry(lead?.InterestedCountry, lead?.Age ?? chat.IntakeAge);
+        // A country-specific offer must never leak into a different destination's conversation.
+        // Neutral company/office facts remain available to every destination.
+        candidates = candidates.Where(k => MatchesDestination(k.Title + " " + k.Content, destinationCountry)).ToList();
         var ranked = candidates.OrderByDescending(k => terms.Count(t => IntakeScript.Normalize(k.Title + " " + k.Content).Contains(t)))
             .ThenByDescending(k => k.ApprovedAt).ToArray();
         var knowledge = ranked.Where(k => k.Kind == AiKnowledgeKind.Fact).Take(6)
@@ -61,7 +66,26 @@ public sealed class AiSalesContextService(RecruitmentCrmContext db)
         return new(new(Redact(Trim(string.IsNullOrWhiteSpace(lead?.FullName) ? chat.IntakeName : lead.FullName, 100)), lead?.Age ?? chat.IntakeAge,
             Redact(Trim(string.IsNullOrWhiteSpace(lead?.InterestedJobTitle) ? chat.IntakeJob : lead.InterestedJobTitle, 100)), lead?.Status, lead?.AppointmentDate,
             Redact(memory?.ReviewedSummary ?? ""), memory?.Version ?? 0,
-            memory == null ? null : AiCustomerMemoryDetails.Read(memory.ReviewedDetailsJson).ForModel()), history, knowledge);
+            memory == null ? null : AiCustomerMemoryDetails.Read(memory.ReviewedDetailsJson).ForModel()), history, knowledge, destinationCountry);
+    }
+
+    internal static string ResolveDestinationCountry(string? configuredCountry, byte? age)
+    {
+        var normalized = IntakeScript.Normalize(configuredCountry ?? "");
+        if (normalized.Contains("عمان")) return "عمان";
+        if (normalized.Contains("تركيا")) return "تركيا";
+        // The current business routing rule: under 45 -> Oman; 45 and over -> Turkey.
+        return age is < 45 ? "عمان" : age is >= 45 ? "تركيا" : "غير محدد";
+    }
+
+    internal static bool MatchesDestination(string text, string destinationCountry)
+    {
+        if (destinationCountry == "غير محدد") return true;
+        var normalized = IntakeScript.Normalize(text);
+        var mentioned = new[] { (Token: "تركيا", Country: "تركيا"), (Token: "عمان", Country: "عمان"),
+            (Token: "السعوديه", Country: "السعودية"), (Token: "ارمينيا", Country: "أرمينيا") }
+            .Where(x => normalized.Contains(x.Token)).Select(x => x.Country).Distinct().ToArray();
+        return mentioned.Length == 0 || mentioned.All(c => c == destinationCountry);
     }
 
     public static string Fingerprint(AiSalesContext context) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(context))));

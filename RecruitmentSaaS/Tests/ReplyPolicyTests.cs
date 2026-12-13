@@ -35,6 +35,32 @@ public sealed partial class FoundationTests
 
 public sealed class ReplyPolicyTests
 {
+    [Theory]
+    [InlineData("عُمان", 31, "عمان")]
+    [InlineData("", 44, "عمان")]
+    [InlineData(null, 45, "تركيا")]
+    [InlineData("تركيا", 30, "تركيا")]
+    public void Destination_uses_explicit_lead_value_then_the_45_year_routing_rule(string? configured, byte age, string expected)
+        => Assert.Equal(expected, AiSalesContextService.ResolveDestinationCountry(configured, age));
+
+    [Fact]
+    public void Destination_filter_keeps_only_neutral_and_matching_market_knowledge()
+    {
+        Assert.True(AiSalesContextService.MatchesDestination("عنوان المكتب ومواعيد الزيارة", "عمان"));
+        Assert.True(AiSalesContextService.MatchesDestination("عُمان — الوظائف والرواتب", "عمان"));
+        Assert.False(AiSalesContextService.MatchesDestination("تركيا — الراتب والسكن", "عمان"));
+        Assert.False(AiSalesContextService.MatchesDestination("الخدمة في تركيا وعمان", "عمان"));
+    }
+
+    [Fact]
+    public void Prompt_is_destination_bound_and_forbids_customer_names_and_generic_dodging()
+    {
+        Assert.Contains("DestinationCountry is the ONLY offer market", OpenAiSalesDraftProvider.Instructions);
+        Assert.Contains("Never address the customer by a personal name", OpenAiSalesDraftProvider.Instructions);
+        Assert.Contains("Do not dodge it with a generic question", OpenAiSalesDraftProvider.Instructions);
+        Assert.DoesNotContain("Turkey-only is the assistant's current scope", OpenAiSalesDraftProvider.Instructions);
+    }
+
     private static AiSalesContext Followup(string question, AiContextFact[]? facts = null) => new(
         new(null, null, null, null, null, "", 0),
         [new(Guid.NewGuid(), "customer", "Text", "حابب أجي السبت", DateTime.UtcNow.AddMinutes(-2)),

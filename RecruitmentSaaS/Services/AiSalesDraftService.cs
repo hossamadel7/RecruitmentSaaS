@@ -94,12 +94,17 @@ public sealed class AiSalesDraftService(RecruitmentCrmContext db, AiSalesControl
                 if (!settings.ExternalProcessingApproved) throw new AiSalesProviderException("ExternalProcessingDisabled");
                 proposal = await provider.GenerateAsync(context, ct);
                 try { ValidateProposal(proposal, context); }
-                catch (AiSalesProviderException ex) when (ex.Message == "MissingEvidence")
+                catch (AiSalesProviderException ex) when (ex.Message is "MissingEvidence" or "DestinationMismatch")
                 {
-                    // Never send the unsupported provider wording. Keep the sale moving with a bounded,
-                    // claim-free question that needs no company fact or human handoff.
-                    proposal = new("تمام يا فندم، إيه أهم نقطة حابب تعرفها عن التقديم؟", "qualification",
-                        "Provider answer lacked approved evidence; replaced with a claim-free sales question.",
+                    // Never send unsupported wording or loop on the old generic fallback. Be transparent,
+                    // preserve momentum, and ask for one concrete clarification only when it is still missing.
+                    var next = string.IsNullOrWhiteSpace(context.Customer.Profession)
+                        ? "ممكن تكتبلي مهنتك عشان أوجّهك صح؟"
+                        : context.Customer.Age == null
+                            ? "ممكن تكتبلي سنك عشان أوجّهك صح؟"
+                            : $"المعلومة دي محتاجة تأكيد قبل ما أقولها لحضرتك. تحب أعرفك الوظائف المتاحة في {context.DestinationCountry} ولا خطوات التقديم؟";
+                    proposal = new(next, "qualification",
+                        "Provider answer lacked an approved citation; replaced with a destination-aware, claim-free next step.",
                         false, [], "local-policy", proposal.InputTokens, proposal.OutputTokens);
                 }
             }
@@ -215,6 +220,14 @@ public sealed class AiSalesDraftService(RecruitmentCrmContext db, AiSalesControl
         if ((p.Intent is "answer" or "consultation") && p.SourceIds.Length == 0 && !p.NeedsHuman)
             throw new AiSalesProviderException("MissingEvidence");
         if ((p.Intent is "handoff" or "stop") && !p.NeedsHuman) throw new AiSalesProviderException("InvalidHandoff");
+        var normalizedReply = IntakeScript.Normalize(p.Reply);
+        var foreignCountries = context.DestinationCountry switch
+        {
+            "عمان" => new[] { "تركيا", "السعوديه", "ارمينيا" },
+            "تركيا" => new[] { "عمان", "السعوديه", "ارمينيا" },
+            _ => []
+        };
+        if (foreignCountries.Any(normalizedReply.Contains)) throw new AiSalesProviderException("DestinationMismatch");
         if (AiSalesContextService.Redact(p.Reply) != p.Reply) throw new AiSalesProviderException("SensitiveOutput");
     }
 }
