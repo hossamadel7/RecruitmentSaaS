@@ -19,7 +19,7 @@ public interface IAiSalesDraftProvider
 /// <summary>One bounded stateless request. No provider retries, uploads, tools, or transport sends.</summary>
 public sealed class OpenAiSalesDraftProvider(HttpClient http, IOptions<AiSalesEngineOptions> options) : IAiSalesDraftProvider
 {
-    public const string PromptVersion = "egyptian-sales-draft-v10-evidence-schema";
+    public const string PromptVersion = "egyptian-sales-draft-v11-evidence-fallback";
     // The nested JSON is model-visible text: preserve Arabic rather than forcing it to decode \u sequences.
     private static readonly JsonSerializerOptions ContextJsonOptions = new() { Encoder = JavaScriptEncoder.Create(UnicodeRanges.All) };
     public const string Instructions = """
@@ -99,11 +99,7 @@ public sealed class OpenAiSalesDraftProvider(HttpClient http, IOptions<AiSalesEn
           "intent":{"type":"string","enum":["answer","acknowledgement","qualification","consultation","handoff","stop"]},
           "reviewNote":{"type":"string"},"needsHuman":{"type":"boolean"},
           "sourceIds":{"type":"array","items":{"type":"string"}}
-        },"required":["reply","intent","reviewNote","needsHuman","sourceIds"],"additionalProperties":false,
-        "anyOf":[
-          {"properties":{"intent":{"type":"string","enum":["answer","consultation"]},"sourceIds":{"type":"array","items":{"type":"string"},"minItems":1}},"required":["intent","sourceIds"]},
-          {"properties":{"intent":{"type":"string","enum":["acknowledgement","qualification","handoff","stop"]},"sourceIds":{"type":"array","items":{"type":"string"}}},"required":["intent","sourceIds"]}
-        ]}
+        },"required":["reply","intent","reviewNote","needsHuman","sourceIds"],"additionalProperties":false}
         """;
 
     public async Task<AiDraftProposal> GenerateAsync(AiSalesContext context, CancellationToken ct)

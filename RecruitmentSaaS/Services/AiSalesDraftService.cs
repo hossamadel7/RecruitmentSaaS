@@ -93,7 +93,15 @@ public sealed class AiSalesDraftService(RecruitmentCrmContext db, AiSalesControl
             {
                 if (!settings.ExternalProcessingApproved) throw new AiSalesProviderException("ExternalProcessingDisabled");
                 proposal = await provider.GenerateAsync(context, ct);
-                ValidateProposal(proposal, context);
+                try { ValidateProposal(proposal, context); }
+                catch (AiSalesProviderException ex) when (ex.Message == "MissingEvidence")
+                {
+                    // Never send the unsupported provider wording. Keep the sale moving with a bounded,
+                    // claim-free question that needs no company fact or human handoff.
+                    proposal = new("تمام يا فندم، إيه أهم نقطة حابب تعرفها عن التقديم؟", "qualification",
+                        "Provider answer lacked approved evidence; replaced with a claim-free sales question.",
+                        false, [], "local-policy", proposal.InputTokens, proposal.OutputTokens);
+                }
             }
         }
         catch (Exception ex)
