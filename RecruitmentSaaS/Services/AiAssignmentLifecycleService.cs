@@ -55,8 +55,10 @@ public sealed class AiAssignmentLifecycleService(IServiceScopeFactory scopes,
 
             var now = DateTime.UtcNow;
             assignment.EndedAt = now;
-            var lead = await db.Leads.SingleAsync(l => l.Id == assignment.LeadId, ct);
-            if (lead.AssignedAiSalesAgentId == assignment.AgentId)
+            var lead = assignment.LeadId is Guid leadId
+                ? await db.Leads.SingleOrDefaultAsync(l => l.Id == leadId, ct)
+                : null;
+            if (lead?.AssignedAiSalesAgentId == assignment.AgentId)
             {
                 lead.AssignedAiSalesAgentId = null;
                 lead.UpdatedAt = now;

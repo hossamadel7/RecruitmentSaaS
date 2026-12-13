@@ -121,8 +121,10 @@ public sealed class AiSalesControlService(RecruitmentCrmContext db, IOptions<AiS
                 var previousChat = assignment.ConversationOnly
                     ? await db.Users.Where(u => u.Id == assignment.PreviousConversationSalesId && u.IsActive).Select(u => (Guid?)u.Id).SingleOrDefaultAsync(ct)
                     : await ActiveUserAsync(assignment.PreviousConversationSalesId, agent.TeamManagerId, ct);
-                var lead = await db.Leads.SingleAsync(l => l.Id == assignment.LeadId, ct);
-                if (!assignment.ConversationOnly) { lead.AssignedAiSalesAgentId = null; lead.AssignedSalesId = previousLead; }
+                var lead = assignment.LeadId is Guid leadId
+                    ? await db.Leads.SingleOrDefaultAsync(l => l.Id == leadId, ct)
+                    : null;
+                if (!assignment.ConversationOnly && lead != null) { lead.AssignedAiSalesAgentId = null; lead.AssignedSalesId = previousLead; }
                 chat.AssignedAiSalesAgentId = null; chat.AssignedSalesAgentId = previousChat;
                 assignment.EndedAt = DateTime.UtcNow;
                 if (previousChat != null) chat.PendingTeamManagerId = null;
