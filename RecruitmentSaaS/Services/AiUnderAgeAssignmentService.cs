@@ -31,10 +31,11 @@ public sealed class AiUnderAgeAssignmentService(IServiceScopeFactory scopes,
         var db = scope.ServiceProvider.GetRequiredService<RecruitmentCrmContext>();
         var controls = scope.ServiceProvider.GetRequiredService<AiSalesControlService>();
         if (!controls.Options.Enabled || controls.Options.TenantId == Guid.Empty) return;
-        var routingSince = scope.ServiceProvider.GetRequiredService<IOptions<AiSalesEngineOptions>>()
-            .Value.UnderAgeRoutingSinceUtc;
+        var engine = scope.ServiceProvider.GetRequiredService<IOptions<AiSalesEngineOptions>>().Value;
+        var routingSince = engine.UnderAgeRoutingSinceUtc;
         // This is a routing rule for new leads, not a bulk ownership migration of historical CRM data.
         if (routingSince == null) return;
+        var activeSince = DateTime.UtcNow.AddHours(-engine.AssignmentInactivityHours);
 
         var threshold = await db.LeadFormSettings.AsNoTracking()
             .Select(s => (byte?)s.SeniorAgeThreshold).FirstOrDefaultAsync(ct) ?? 45;
@@ -43,6 +44,7 @@ public sealed class AiUnderAgeAssignmentService(IServiceScopeFactory scopes,
         var candidates = await db.WhatsAppConversations.AsNoTracking()
             .Where(c => c.LeadId != null && c.Lead != null && c.Lead.Age != null && c.Lead.Age < threshold &&
                 c.Lead.CreatedAt >= routingSince.Value &&
+                c.LastMessageAt >= activeSince &&
                 c.AssignedAiSalesAgentId == null &&
                 !c.Lead.IsConverted && !c.Lead.IsDuplicate && c.Lead.Status != 6 && c.Lead.Status != 7 &&
                 c.Lead.Status != 8 && c.Lead.Status != 9 && !c.Contact.IsBlocked)

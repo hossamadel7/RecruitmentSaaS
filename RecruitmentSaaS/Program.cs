@@ -80,6 +80,7 @@ builder.Services.AddScoped<AiSalesImprovementService>();
 builder.Services.AddScoped<AiSalesDispatchService>();
 builder.Services.AddScoped<AiAutomaticReplyService>();
 if (!isolatedValidation) builder.Services.AddHostedService<AiAutomaticReplyWorker>();
+if (!isolatedValidation) builder.Services.AddHostedService<AiAssignmentLifecycleService>();
 if (!isolatedValidation) builder.Services.AddHostedService<AiUnderAgeAssignmentService>();
 builder.Services.AddScoped<AiChatLearningService>();
 builder.Services.AddScoped<AiChatFactService>();
@@ -114,6 +115,7 @@ builder.Services.AddOptions<AiVoiceOptions>().BindConfiguration("AiVoice")
 builder.Services.AddOptions<AiSalesEngineOptions>().BindConfiguration("AiSalesEngine")
     .Validate(o => !o.AutoReplyEnabled || (o.DraftsEnabled && o.ExternalProcessingApproved && (o.AutoReplyAnyAssignedConversation || o.ApprovedConversationIds.Length is > 0 and <= 50) && o.AutoReplyAgentIds.Length > 0 && o.AutoReplySinceUtc != null), "Automatic replies require explicit assignments, agents, processing approval and a start time.")
     .Validate(o => o.MaxDraftsPerDay is >= 1 and <= 1000 && o.MaxOutputTokens is >= 200 and <= 2000, "Invalid draft limits.")
+    .Validate(o => o.AssignmentInactivityHours is >= 1 and <= 168, "AI assignment inactivity must be between 1 and 168 hours.")
     .Validate(o => !o.ExternalProcessingApproved || (o.DraftsEnabled && !string.IsNullOrWhiteSpace(o.Model) && !string.IsNullOrWhiteSpace(o.ApiKey)), "External processing requires enabled drafts, a model, and an API key.")
     .ValidateOnStart();
 builder.Services.AddScoped<ConversationMutationFilter>();

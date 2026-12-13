@@ -11,6 +11,7 @@ public sealed class AiSalesEngineOptions
     // Independent rollout boundary for the under-age routing worker. Keeping this
     // separate prevents an older automatic-reply pilot date from backfilling CRM history.
     public DateTime? UnderAgeRoutingSinceUtc { get; set; }
+    public int AssignmentInactivityHours { get; set; } = 48;
     // Optional restrictive allowlist for an explicitly approved pilot. When
     // configured, reassignment to a different conversation does not extend consent.
     public Guid[] ApprovedConversationIds { get; set; } = [];

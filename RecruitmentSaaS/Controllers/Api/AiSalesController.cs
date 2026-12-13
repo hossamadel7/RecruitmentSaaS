@@ -47,7 +47,7 @@ public sealed class AiSalesController(RecruitmentCrmContext db, AiSalesControlSe
         }).ToListAsync(ct));
     }
     public sealed record AgentRequest([Required, MaxLength(100)] string DisplayName, Guid WhatsAppAccountId,
-        Guid? TeamManagerId, AiSalesMode Mode, bool Paused, [Range(1,1000)] int MaxActiveConversations, long ExpectedVersion);
+        Guid? TeamManagerId, AiSalesMode Mode, bool Paused, [Range(1,10000)] int MaxActiveConversations, long ExpectedVersion);
     public sealed record AssignRequest(Guid AgentId, Guid ConversationId, long ExpectedVersion, [Required, MaxLength(500)] string Reason, bool ConversationOnly = false);
     public sealed record ControlRequest(long ExpectedVersion, [Required, MaxLength(500)] string Reason);
 

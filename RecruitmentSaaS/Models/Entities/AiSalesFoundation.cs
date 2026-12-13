@@ -13,7 +13,7 @@ public sealed class AiSalesAgent
     public string DisplayName { get; set; } = "المساعد الافتراضي";
     public AiSalesMode Mode { get; set; }
     public bool Paused { get; set; } = true;
-    public int MaxActiveConversations { get; set; } = 10;
+    public int MaxActiveConversations { get; set; } = 5000;
     public long Version { get; set; } = 1;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
