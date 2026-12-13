@@ -75,12 +75,17 @@ public sealed class AiSalesDraftService(RecruitmentCrmContext db, AiSalesControl
             proposal = AiSalesReplyPolicy.Create(context);
             if (proposal == null && context.RecentMessages.Reverse().TakeWhile(m => m.Speaker == "customer").Any(m => m.Type is not ("Text" or "TranscribedAudio")))
             {
-                var voiceOnly = context.RecentMessages.Reverse().TakeWhile(m => m.Speaker == "customer")
+                var customerTurn = context.RecentMessages.Reverse().TakeWhile(m => m.Speaker == "customer").ToArray();
+                var voiceOnly = customerTurn
                     .All(m => m.Type is "Text" or "TranscribedAudio" or "Audio");
+                var reactionOnly = customerTurn.All(m => m.Type == "Reaction");
                 proposal = voiceOnly
                     ? new("ممكن توضح طلبك بالكتابة عشان نقدر نساعدك بدقة؟", "acknowledgement",
                         "Audio awaits interpretation; request written clarification without a staff handoff.", false, [], "local-policy")
-                    : new("ممكن توضح طلبك كتابة عشان نقدر نساعدك بدقة؟", "handoff", "Media has not been interpreted; human review required.", true, [], "local-policy");
+                    : reactionOnly
+                        ? new("شكرًا يا فندم.", "handoff", "A reaction does not require an automatic follow-up.", true, [], "local-policy")
+                        : new("وصلني الملف يا فندم. ممكن تكتبلي طلبك أو مهنتك عشان أقدر أساعدك بدقة؟", "acknowledgement",
+                            "Media awaits interpretation; request written clarification without stopping the sales conversation.", false, [], "local-policy");
             }
             else if (proposal == null && !context.Knowledge.Any(k => k.Kind == AiKnowledgeKind.Fact))
                 proposal = new("محتاجين نراجع المعلومة مع موظف قبل ما نأكد أي تفاصيل.", "handoff", "No currently approved facts for this account.", true, [], "local-policy");

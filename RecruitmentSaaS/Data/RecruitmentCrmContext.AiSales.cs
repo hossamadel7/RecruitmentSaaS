@@ -20,7 +20,7 @@ public partial class RecruitmentCrmContext
             e.ToTable("AiSalesAgents", "demorecruitment", t =>
             {
                 t.HasCheckConstraint("CK_AiAgent_Mode", "\"Mode\" IN (0,1)");
-                t.HasCheckConstraint("CK_AiAgent_Limit", "\"MaxActiveConversations\" BETWEEN 1 AND 1000");
+                t.HasCheckConstraint("CK_AiAgent_Limit", "\"MaxActiveConversations\" BETWEEN 1 AND 10000");
             });
             e.HasKey(x => x.Id);
             e.Property(x => x.DisplayName).HasMaxLength(100);

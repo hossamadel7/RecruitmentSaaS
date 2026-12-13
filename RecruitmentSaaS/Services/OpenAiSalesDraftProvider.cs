@@ -19,7 +19,7 @@ public interface IAiSalesDraftProvider
 /// <summary>One bounded stateless request. No provider retries, uploads, tools, or transport sends.</summary>
 public sealed class OpenAiSalesDraftProvider(HttpClient http, IOptions<AiSalesEngineOptions> options) : IAiSalesDraftProvider
 {
-    public const string PromptVersion = "egyptian-sales-draft-v9-mustafa-persona";
+    public const string PromptVersion = "egyptian-sales-draft-v10-evidence-schema";
     // The nested JSON is model-visible text: preserve Arabic rather than forcing it to decode \u sequences.
     private static readonly JsonSerializerOptions ContextJsonOptions = new() { Encoder = JavaScriptEncoder.Create(UnicodeRanges.All) };
     public const string Instructions = """
@@ -53,6 +53,7 @@ public sealed class OpenAiSalesDraftProvider(HttpClient http, IOptions<AiSalesEn
         they want to visit. A preference is not a confirmed booking. Do not copy irrelevant content from earlier replies.
         Use intent acknowledgement with empty sourceIds for a purely social acknowledgement without business claims.
         Use intent answer and cite relevant FACT IDs when making business claims, including discount-review policies.
+        If sourceIds is empty, intent MUST be acknowledgement, qualification, handoff or stop; never answer or consultation.
         Answer the customer's current question first. Do not add unrelated facts.
         Copy addresses and document requirements accurately; do not paraphrase them into different requirements.
         Never promise a visa, employment, salary, fee, contract or vacancy without a currently approved FACT.
@@ -98,7 +99,11 @@ public sealed class OpenAiSalesDraftProvider(HttpClient http, IOptions<AiSalesEn
           "intent":{"type":"string","enum":["answer","acknowledgement","qualification","consultation","handoff","stop"]},
           "reviewNote":{"type":"string"},"needsHuman":{"type":"boolean"},
           "sourceIds":{"type":"array","items":{"type":"string"}}
-        },"required":["reply","intent","reviewNote","needsHuman","sourceIds"],"additionalProperties":false}
+        },"required":["reply","intent","reviewNote","needsHuman","sourceIds"],"additionalProperties":false,
+        "anyOf":[
+          {"properties":{"intent":{"type":"string","enum":["answer","consultation"]},"sourceIds":{"type":"array","items":{"type":"string"},"minItems":1}},"required":["intent","sourceIds"]},
+          {"properties":{"intent":{"type":"string","enum":["acknowledgement","qualification","handoff","stop"]},"sourceIds":{"type":"array","items":{"type":"string"}}},"required":["intent","sourceIds"]}
+        ]}
         """;
 
     public async Task<AiDraftProposal> GenerateAsync(AiSalesContext context, CancellationToken ct)

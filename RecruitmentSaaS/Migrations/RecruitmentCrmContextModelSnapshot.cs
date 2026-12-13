@@ -223,7 +223,7 @@ namespace RecruitmentSaaS.Migrations
                     b.Property<DateTime?>("EndedAt")
                         .HasColumnType("timestamp without time zone");
 
-                    b.Property<Guid>("LeadId")
+                    b.Property<Guid?>("LeadId")
                         .HasColumnType("uuid");
 
                     b.Property<Guid?>("PreviousConversationSalesId")
@@ -608,7 +608,7 @@ namespace RecruitmentSaaS.Migrations
 
                     b.ToTable("AiSalesAgents", "demorecruitment", t =>
                         {
-                            t.HasCheckConstraint("CK_AiAgent_Limit", "\"MaxActiveConversations\" BETWEEN 1 AND 1000");
+                            t.HasCheckConstraint("CK_AiAgent_Limit", "\"MaxActiveConversations\" BETWEEN 1 AND 10000");
 
                             t.HasCheckConstraint("CK_AiAgent_Mode", "\"Mode\" IN (0,1)");
                         });
@@ -3692,18 +3692,18 @@ namespace RecruitmentSaaS.Migrations
                         .HasColumnType("uuid")
                         .HasDefaultValueSql("gen_random_uuid()");
 
-                    b.Property<DateTime>("CreatedAt")
-                        .ValueGeneratedOnAdd()
-                        .HasPrecision(0)
-                        .HasColumnType("timestamp(0) without time zone")
-                        .HasDefaultValueSql("(clock_timestamp() AT TIME ZONE 'utc')");
-
                     b.Property<DateTime?>("BlockedAt")
                         .HasPrecision(0)
                         .HasColumnType("timestamp(0) without time zone");
 
                     b.Property<Guid?>("BlockedByUserId")
                         .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(0)
+                        .HasColumnType("timestamp(0) without time zone")
+                        .HasDefaultValueSql("(clock_timestamp() AT TIME ZONE 'utc')");
 
                     b.Property<bool>("IsBlocked")
                         .ValueGeneratedOnAdd()
@@ -3734,10 +3734,10 @@ namespace RecruitmentSaaS.Migrations
                     b.HasKey("Id")
                         .HasName("PK_demorecruitment_WA_Cnt");
 
+                    b.HasIndex(new[] { "IsBlocked" }, "IX_demorecruitment_WA_Cnt_Blocked");
+
                     b.HasIndex(new[] { "WhatsAppPhoneNumber" }, "UQ_demorecruitment_WA_Cnt_Phone")
                         .IsUnique();
-
-                    b.HasIndex(new[] { "IsBlocked" }, "IX_demorecruitment_WA_Cnt_Blocked");
 
                     b.ToTable("WhatsAppContacts", "demorecruitment");
                 });
@@ -4155,8 +4155,7 @@ namespace RecruitmentSaaS.Migrations
                     b.HasOne("RecruitmentSaaS.Models.Entities.Lead", null)
                         .WithMany()
                         .HasForeignKey("LeadId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("RecruitmentSaaS.Models.Entities.AiOfficeBooking", b =>
