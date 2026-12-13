@@ -102,9 +102,9 @@ public sealed class AiSalesDraftService(RecruitmentCrmContext db, AiSalesControl
                         ? "ممكن تكتبلي مهنتك عشان أوجّهك صح؟"
                         : context.Customer.Age == null
                             ? "ممكن تكتبلي سنك عشان أوجّهك صح؟"
-                            : $"المعلومة دي محتاجة تأكيد قبل ما أقولها لحضرتك. تحب أعرفك الوظائف المتاحة في {context.DestinationCountry} ولا خطوات التقديم؟";
+                            : $"مش عندي معلومة مؤكدة عن النقطة دي حاليًا، ومش هقول لحضرتك حاجة غير متأكدة. تحب أكمل معاك في الوظائف المعتمدة في {context.DestinationCountry}؟";
                     proposal = new(next, "qualification",
-                        "Provider answer lacked an approved citation; replaced with a destination-aware, claim-free next step.",
+                        $"Provider result rejected by {ex.Message}; replaced with a destination-aware, claim-free next step.",
                         false, [], "local-policy", proposal.InputTokens, proposal.OutputTokens);
                 }
             }

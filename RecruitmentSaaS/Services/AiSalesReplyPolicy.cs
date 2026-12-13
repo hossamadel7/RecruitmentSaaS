@@ -55,8 +55,15 @@ public static class AiSalesReplyPolicy
         // This is an information handoff, never rejection of the applicant or a hiring decision.
         if (text.Contains("السعوديه"))
             return Local("استفسار حضرتك عن السعودية محتاج مراجعة من مسؤول الشركة قبل ما نأكد تفاصيل أي عرض.", "handoff", "Unsupported market request; do not infer that the company has no other-country vacancies.");
-        if (Has(text, "سواق", "سائق") && Has(text, "متاح", "شغل", "وظيفه", "فرصه"))
-            return Local("توافر شغل سائق محتاج تأكيد من مسؤول التعاقدات يا فندم، قبل ما نأكد لحضرتك وظيفة معينة.", "handoff", "Specific driving availability requires contracts staff review; no job or future transfer promised.");
+        var profession = IntakeScript.Normalize(context.Customer.Profession ?? "");
+        var asksAvailability = Has(text, "متاح", "في شغل", "في وظيفه", "في فرصه", "في مكان", "موجود");
+        if ((Has(text, "سواق", "سائق") || Has(profession, "سواق", "سائق")) && asksAvailability)
+        {
+            var destination = context.DestinationCountry == "غير محدد" ? "البلد المناسبة" : context.DestinationCountry;
+            return new($"مش عندي تأكيد حاليًا إن شغل سواق متاح في {destination}. لو مناسب لحضرتك شغل تاني، أقولك الوظائف المتاحة؟",
+                "qualification", "Driving vacancy is not confirmed; answer the availability question and offer a supported alternative without stopping the conversation.",
+                false, [], "local-policy");
+        }
         // Route requests for individual matching to a person without deciding from age/nationality.
         // Questions about merely visiting or obtaining information remain ordinary enquiries.
         if (text.Contains("ينفع") && !Has(text, "اجي", "ازور", "زياره", "المكتب", "معاد", "موعد", "اعرف", "مواعيد", "المرتب", "الراتب", "بدفع"))

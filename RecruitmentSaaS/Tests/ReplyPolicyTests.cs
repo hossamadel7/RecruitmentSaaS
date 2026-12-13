@@ -14,7 +14,6 @@ public sealed partial class FoundationTests
     [InlineData("عايز أكلم موظف", "handoff")]
     [InlineData("هجيلكم الجمعة الساعة 10", "handoff")]
     [InlineData("عندكم السعودية؟", "handoff")]
-    [InlineData("متاح شغل سواق في تركيا؟", "handoff")]
     [InlineData("أنا سوداني ينفع؟", "handoff")]
     public async Task Restricted_requests_bypass_provider_and_remain_review_drafts_without_CRM_actions(string question, string intent)
     {
@@ -59,6 +58,21 @@ public sealed class ReplyPolicyTests
         Assert.Contains("Never address the customer by a personal name", OpenAiSalesDraftProvider.Instructions);
         Assert.Contains("Do not dodge it with a generic question", OpenAiSalesDraftProvider.Instructions);
         Assert.DoesNotContain("Turkey-only is the assistant's current scope", OpenAiSalesDraftProvider.Instructions);
+    }
+
+    [Theory]
+    [InlineData("في مكان ولا")]
+    [InlineData("متاح شغل سواق؟")]
+    public void Driver_availability_followups_answer_directly_without_stopping_the_sales_conversation(string question)
+    {
+        var context = new AiSalesContext(new(null, 37, "سواق", null, null, "", 0),
+            [new(Guid.NewGuid(), "customer", "Text", question, DateTime.UtcNow)], [], "عمان");
+        var reply = AiSalesReplyPolicy.Create(context)!;
+        Assert.Equal("qualification", reply.Intent);
+        Assert.False(reply.NeedsHuman);
+        Assert.Contains("مش عندي تأكيد", reply.Reply);
+        Assert.Contains("عمان", reply.Reply);
+        Assert.Contains("شغل تاني", reply.Reply);
     }
 
     private static AiSalesContext Followup(string question, AiContextFact[]? facts = null) => new(
