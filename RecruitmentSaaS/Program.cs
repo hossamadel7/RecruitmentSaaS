@@ -73,6 +73,7 @@ builder.Services.AddScoped<AiIntakeQueue>();
 builder.Services.AddScoped<DurableWorkService>();
 if (!isolatedValidation) builder.Services.AddHostedService<DurableWorkWorker>();
 if (!isolatedValidation) builder.Services.AddHostedService<AiIntakeTimeoutWorker>();
+if (!isolatedValidation) builder.Services.AddHostedService<DurableWorkCleanupService>(); // drops finished queue rows after 30 days
 builder.Services.AddScoped<AiSalesControlService>();
 builder.Services.AddScoped<AiSalesContextService>();
 builder.Services.AddScoped<AiSalesDraftService>();

@@ -85,6 +85,53 @@ public sealed class DurableWorkWorker(IServiceScopeFactory scopes, ILogger<Durab
     }
 }
 
+/// <summary>Deletes finished work items once they are too old to stop a duplicate. Meta retries a webhook
+/// for at most a few days, so a 30-day-old tombstone can no longer prevent anything. Unfinished and
+/// dead-lettered items (CompletedAt null) are never deleted.</summary>
+public sealed class DurableWorkCleanupService(IServiceScopeFactory scopes, ILogger<DurableWorkCleanupService> logger) : BackgroundService
+{
+    public static readonly TimeSpan Retention = TimeSpan.FromDays(30);
+    private const int BatchSize = 10_000;
+
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        await Task.Delay(TimeSpan.FromMinutes(5), ct);
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                using var scope = scopes.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<RecruitmentCrmContext>();
+                var deleted = await PurgeCompletedAsync(db, DateTime.UtcNow - Retention, BatchSize,
+                    TimeSpan.FromSeconds(1), ct);
+                if (deleted > 0) logger.LogInformation("Deleted {Count} finished durable work items older than {Days} days", deleted, Retention.TotalDays);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch (Exception ex) { logger.LogError("Durable work cleanup failed ({ErrorType})", ex.GetType().Name); }
+            await Task.Delay(TimeSpan.FromHours(1), ct);
+        }
+    }
+
+    /// <summary>Deletes items finished before <paramref name="cutoff"/>, in small batches so the table stays usable.</summary>
+    public static async Task<int> PurgeCompletedAsync(RecruitmentCrmContext db, DateTime cutoff, int batchSize,
+        TimeSpan pauseBetweenBatches, CancellationToken ct)
+    {
+        var total = 0;
+        while (true)
+        {
+            var ids = await db.DurableWorkItems.AsNoTracking()
+                .Where(w => w.CompletedAt != null && w.CompletedAt < cutoff)
+                .Select(w => w.Id).Take(batchSize).ToListAsync(ct);
+            if (ids.Count == 0) return total;
+            total += await db.DurableWorkItems
+                .Where(w => ids.Contains(w.Id) && w.CompletedAt != null && w.CompletedAt < cutoff)
+                .ExecuteDeleteAsync(ct);
+            if (ids.Count < batchSize) return total;
+            await Task.Delay(pauseBetweenBatches, ct);
+        }
+    }
+}
+
 public sealed class AiIntakeTimeoutWorker(IServiceScopeFactory scopes, ILogger<AiIntakeTimeoutWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken ct)

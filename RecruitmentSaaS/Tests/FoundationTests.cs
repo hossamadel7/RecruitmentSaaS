@@ -190,6 +190,31 @@ public sealed partial class FoundationTests(DatabaseFixture fixture) : IClassFix
     }
 
     [Fact]
+    public async Task Cleanup_deletes_only_old_finished_work_items()
+    {
+        var now = DateTime.UtcNow; var tag = Guid.NewGuid().ToString("N");
+        DurableWorkItem Item(string name, DateTime? completedAt, int attempts = 0) =>
+            new() { Kind = "Webhook", DeduplicationKey = $"cleanup:{tag}:{name}", CompletedAt = completedAt, Attempts = attempts, CreatedAt = now.AddDays(-60) };
+        await using (var db = fixture.Create())
+        {
+            db.DurableWorkItems.AddRange(
+                Item("old-1", now.AddDays(-45)), Item("old-2", now.AddDays(-31)), Item("old-3", now.AddDays(-40)),
+                Item("recent", now.AddDays(-2)), Item("open", null), Item("dead-letter", null, attempts: 8));
+            await db.SaveChangesAsync();
+        }
+        await using (var db = fixture.Create())
+        {
+            var deleted = await DurableWorkCleanupService.PurgeCompletedAsync(db, now - DurableWorkCleanupService.Retention,
+                batchSize: 2, TimeSpan.Zero, default);
+            Assert.Equal(3, deleted);
+        }
+        await using var check = fixture.Create();
+        var left = await check.DurableWorkItems.Where(w => w.DeduplicationKey.StartsWith($"cleanup:{tag}:"))
+            .Select(w => w.DeduplicationKey).OrderBy(k => k).ToListAsync();
+        Assert.Equal(new[] { $"cleanup:{tag}:dead-letter", $"cleanup:{tag}:open", $"cleanup:{tag}:recent" }, left);
+    }
+
+    [Fact]
     public async Task Missing_or_invalid_webhook_signature_is_rejected_before_persistence()
     {
         await using var db=fixture.Create();
