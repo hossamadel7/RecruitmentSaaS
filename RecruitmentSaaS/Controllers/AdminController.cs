@@ -153,6 +153,7 @@ namespace RecruitmentSaaS.Controllers
 
             var query = _context.Users
                 .Include(u => u.Manager)
+                .Include(u => u.TeamMemberships).ThenInclude(m => m.Manager)
                 .AsQueryable();
 
             if (!string.IsNullOrWhiteSpace(q))
@@ -162,9 +163,9 @@ namespace RecruitmentSaaS.Controllers
                 query = query.Where(u => u.Role == role.Value);
 
             if (team == "none")
-                query = query.Where(u => (u.Role == 3 || u.Role == 8) && u.ManagerId == null);
+                query = query.Where(u => (u.Role == 3 || u.Role == 8) && u.ManagerId == null && !u.TeamMemberships.Any());
             else if (Guid.TryParse(team, out var teamManagerId))
-                query = query.Where(u => u.Id == teamManagerId || u.ManagerId == teamManagerId);
+                query = query.Where(u => u.Id == teamManagerId || u.ManagerId == teamManagerId || u.TeamMemberships.Any(m => m.ManagerId == teamManagerId));
 
             // Counts for the status options use every other filter, so the numbers match what you'd see
             ViewBag.ActiveCount = await query.CountAsync(u => u.IsActive);
@@ -184,6 +185,7 @@ namespace RecruitmentSaaS.Controllers
             // Team counts and the "manage team" modal must ignore the search/role filter
             var allTeleSales = await _context.Users
                 .Include(u => u.Manager)
+                .Include(u => u.TeamMemberships).ThenInclude(m => m.Manager)
                 .Where(u => u.Role == 3 || u.Role == 8)   // 8 = the team's TeleSales manager
                 .OrderBy(u => u.FullName)
                 .ToListAsync();
@@ -200,7 +202,8 @@ namespace RecruitmentSaaS.Controllers
             foreach (var off in users.Where(u => !u.IsActive && (u.Role == 3 || u.Role == 8)))
             {
                 var note = ReleasedNote(off);
-                var n = await _context.Leads.CountAsync(l => !l.IsConverted && (l.AssignedSalesId == off.Id
+                // Leads the AI agent is handling aren't waiting: they go to a person when the AI hands them back
+                var n = await _context.Leads.CountAsync(l => !l.IsConverted && l.AssignedAiSalesAgentId == null && (l.AssignedSalesId == off.Id
                     || (l.AssignedSalesId == null && _context.LeadActivities.Any(a => a.LeadId == l.Id && a.Description == note))));
                 if (n > 0) waitingOf[off.Id] = n;
             }
@@ -209,7 +212,7 @@ namespace RecruitmentSaaS.Controllers
             return View(users);
         }
 
-        public const int MaxRole = 8;
+        public const int MaxRole = 9;
 
         // ── POST /Admin/CreateUser ──────────────────────────────────────────
         [HttpPost]
@@ -232,6 +235,12 @@ namespace RecruitmentSaaS.Controllers
                 return RedirectToAction("Users");
             }
 
+            if ((role == 3 || role == 8) && managerId.HasValue
+                && !await _context.Users.AnyAsync(u => u.Id == managerId && u.Role == 7 && u.IsActive))
+            {
+                TempData["Error"] = "مدير الفريق غير صحيح";
+                return RedirectToAction("Users");
+            }
             var user = new User
             {
                 Id = Guid.NewGuid(),
@@ -260,7 +269,7 @@ namespace RecruitmentSaaS.Controllers
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> AssignManager(Guid userId, Guid? managerId, Guid? reopenTeam)
         {
-            var user = await _context.Users.FindAsync(userId);
+            var user = await _context.Users.Include(u => u.TeamMemberships).FirstOrDefaultAsync(u => u.Id == userId);
             if (user == null || (user.Role != 3 && user.Role != 8))
             {
                 TempData["Error"] = "المستخدم غير موجود أو ليس تيلي سيلز";
@@ -275,14 +284,47 @@ namespace RecruitmentSaaS.Controllers
                 return RedirectToAction("Users", new { openTeam = reopenTeam });
             }
 
-            user.ManagerId = managerId;
+            if (managerId.HasValue && !await _context.Users.AnyAsync(u => u.Id == managerId && u.Role == 7 && u.IsActive))
+            {
+                TempData["Error"] = "مدير الفريق غير صحيح";
+                return RedirectToAction("Users", new { openTeam = reopenTeam });
+            }
+            if (user.Role == 3)
+            {
+                if (managerId.HasValue)
+                {
+                    // Preserve ownership of old leads before this person starts working across teams.
+                    if (user.ManagerId.HasValue && user.ManagerId != managerId)
+                    {
+                        var legacyLeads = await _context.Leads.Where(l => l.AssignedSalesId == user.Id && l.TeamManagerId == null).ToListAsync();
+                        foreach (var lead in legacyLeads) lead.TeamManagerId = user.ManagerId;
+                    }
+                    if (user.ManagerId == null) user.ManagerId = managerId;
+                    else if (user.ManagerId != managerId && !user.TeamMemberships.Any(m => m.ManagerId == managerId))
+                        user.TeamMemberships.Add(new TeleSalesTeamMembership { UserId = user.Id, ManagerId = managerId.Value });
+                }
+                else if (reopenTeam.HasValue)
+                {
+                    var membership = user.TeamMemberships.FirstOrDefault(m => m.ManagerId == reopenTeam);
+                    if (membership != null) _context.Remove(membership);
+                    if (user.ManagerId == reopenTeam)
+                    {
+                        var legacyLeads = await _context.Leads.Where(l => l.AssignedSalesId == user.Id && l.TeamManagerId == null).ToListAsync();
+                        foreach (var lead in legacyLeads) lead.TeamManagerId = user.ManagerId;
+                        var next = user.TeamMemberships.FirstOrDefault(m => m.ManagerId != reopenTeam);
+                        user.ManagerId = next?.ManagerId;
+                        if (next != null) _context.Remove(next);
+                    }
+                }
+            }
+            else user.ManagerId = managerId;
             await _context.SaveChangesAsync();
 
             var managerName = managerId.HasValue
                 ? (await _context.Users.FindAsync(managerId.Value))?.FullName ?? "—"
                 : "بدون مدير";
 
-            TempData["Success"] = $"تم تعيين {user.FullName} تحت إشراف {managerName}";
+            TempData["Success"] = managerId.HasValue ? $"تمت إضافة {user.FullName} لفريق {managerName}" : $"تمت إزالة {user.FullName} من هذا الفريق";
             return RedirectToAction("Users", new { openTeam = reopenTeam });
         }
 
@@ -333,13 +375,12 @@ namespace RecruitmentSaaS.Controllers
             {
                 var chatsOf = await _context.WhatsAppConversations.Where(c => c.AssignedSalesAgentId == user.Id).ToListAsync();
                 var leadsOf = user.Role == 3 || user.Role == 8
-                    ? await _context.Leads.Where(l => l.AssignedSalesId == user.Id && !l.IsConverted).ToListAsync()
+                    ? await _context.Leads.Where(l => l.AssignedSalesId == user.Id).ToListAsync()
                     : new List<Lead>();
-                var accounts = await _context.WhatsAppAccounts.Where(a => a.AssignedSalesAgentId == user.Id).ToListAsync();
-                foreach (var account in accounts) account.AssignedSalesAgentId = null;   // new chats on a number must not keep going to them
-                var (movedChats, movedLeads) = await MoveWorkAsync(user, target, chatsOf, leadsOf, "بعد تعطيله");
+                var (movedChats, movedLeads, aiHeldOf) = await MoveWorkAsync(user, target, chatsOf, leadsOf, "بعد تعطيله");
                 TempData["Success"] = $"تم تعطيل {user.FullName} — تم تسجيل خروجه من النظام"
-                    + (movedChats + movedLeads > 0 ? $". اتنقل {movedChats} محادثة و {movedLeads} عميل لـ {target.FullName}" : "");
+                    + (movedChats + movedLeads > 0 ? $". اتنقل {movedChats} محادثة و {movedLeads} عميل لـ {target.FullName}" : "")
+                    + AiHeldNote(aiHeldOf, target);
                 return RedirectToAction("Users");
             }
 
@@ -348,6 +389,11 @@ namespace RecruitmentSaaS.Controllers
                 + (chats + leads > 0 ? $". اتشال منه {chats} محادثة و {leads} عميل وفي انتظار التعيين من مدير الفريق" : "");
             return RedirectToAction("Users");
         }
+
+        /// <summary>Tells the admin how many chats/leads stayed with the AI agent and who gets them when it hands them back.</summary>
+        private static string AiHeldNote(int aiHeld, User target) => aiHeld > 0
+            ? $". {aiHeld} (محادثة/عميل) مع مساعد المبيعات الذكي دلوقتي — هيروحوا لـ {target.FullName} لما يسلّمهم"
+            : "";
 
         /// <summary>The note written on each lead when a deactivated person's clients were released to their team.</summary>
         private static string ReleasedNote(User user) => $"تم إلغاء تعيين العميل بعد تعطيل {user.FullName} — في انتظار التعيين";
@@ -360,7 +406,7 @@ namespace RecruitmentSaaS.Controllers
         {
             var note = ReleasedNote(user);
             var leads = await _context.Leads
-                .Where(l => !l.IsConverted && (l.AssignedSalesId == user.Id
+                .Where(l => (l.AssignedSalesId == user.Id
                     || (l.AssignedSalesId == null && _context.LeadActivities.Any(a => a.LeadId == l.Id && a.Description == note))))
                 .ToListAsync();
             var leadIds = leads.Select(l => l.Id).ToList();
@@ -390,18 +436,70 @@ namespace RecruitmentSaaS.Controllers
             }
 
             var (chatsOf, leadsOf) = await ReleasedWorkOfAsync(user);
-            var (chats, leads) = await MoveWorkAsync(user, target, chatsOf, leadsOf, "بعد تعطيله");
-            TempData["Success"] = chats + leads > 0
+            var (chats, leads, aiHeld) = await MoveWorkAsync(user, target, chatsOf, leadsOf, "بعد تعطيله");
+            TempData["Success"] = (chats + leads > 0
                 ? $"اتنقل {chats} محادثة و {leads} عميل من {user.FullName} لـ {target.FullName}"
-                : $"مفيش عملاء أو محادثات من {user.FullName} مستنية تعيين";
+                : $"مفيش عملاء أو محادثات من {user.FullName} مستنية تعيين") + AiHeldNote(aiHeld, target);
             return RedirectToAction("Users", new { status = "inactive" });
         }
 
+        /// <summary>
+        /// Tells open inboxes that these chats changed hands — one batched event, not one per chat.
+        /// Runs after the move is saved, so a realtime failure is logged and never turns into an error page.
+        /// </summary>
+        private async Task NotifyChatsReassignedAsync(List<WhatsAppConversation> chats, Guid previousAgentId, Guid? newAgentId)
+        {
+            if (chats.Count == 0) return;
+            try
+            {
+                var notifier = HttpContext.RequestServices.GetRequiredService<RecruitmentSaaS.Services.IInboxRealtimeNotifier>();
+                await notifier.ConversationsAssignedAsync(chats.Select(c => c.Id).ToList(), previousAgentId, newAgentId);
+            }
+            catch (Exception ex)
+            {
+                HttpContext.RequestServices.GetService<ILogger<AdminController>>()?
+                    .LogWarning(ex, "Realtime notice for {Count} reassigned chats failed (the move itself is saved)", chats.Count);
+            }
+        }
+
         /// <summary>Gives chats and leads to <paramref name="target"/>, notes it on each lead and tells them.</summary>
-        private async Task<(int Chats, int Leads)> MoveWorkAsync(User from, User target, List<WhatsAppConversation> chats, List<Lead> leads, string why)
+        private async Task<(int Chats, int Leads, int AiHeld)> MoveWorkAsync(User from, User target, List<WhatsAppConversation> chats, List<Lead> leads, string why)
         {
             var now = DateTime.UtcNow;
-            var previous = chats.ToDictionary(c => c.Id, c => c.AssignedSalesAgentId);
+
+            // A chat or lead the AI sales agent is handling right now can't also have a person
+            // (CK_Conversation_SalesOwner / CK_Lead_SalesOwner). It stays with the AI, and its
+            // AI assignment remembers the new person so the AI hands it back to them, not to nobody.
+            var aiChatIds = chats.Where(c => c.AssignedAiSalesAgentId != null).Select(c => c.Id).ToList();
+            var aiLeadIds = leads.Where(l => l.AssignedAiSalesAgentId != null).Select(l => l.Id).ToList();
+            chats = chats.Where(c => c.AssignedAiSalesAgentId == null).ToList();
+            leads = leads.Where(l => l.AssignedAiSalesAgentId == null).ToList();
+            if (aiChatIds.Count + aiLeadIds.Count > 0)
+            {
+                var aiAssignments = await _context.AiLeadAssignments.Where(a => a.EndedAt == null
+                    && (aiChatIds.Contains(a.ConversationId) || (a.LeadId != null && aiLeadIds.Contains(a.LeadId.Value)))).ToListAsync();
+                foreach (var assignment in aiAssignments)
+                {
+                    if (aiChatIds.Contains(assignment.ConversationId)) assignment.PreviousConversationSalesId = target.Id;
+                    if (!assignment.ConversationOnly && assignment.LeadId != null && aiLeadIds.Contains(assignment.LeadId.Value))
+                        assignment.PreviousSalesId = target.Id;
+                }
+            }
+            var aiHeld = aiChatIds.Count + aiLeadIds.Count;
+
+            // Pending links and AI release snapshots must follow the transfer too.
+            var handoffs = await _context.WhatsAppHandoffs.Where(h => h.AssignedSalesAgentId == from.Id
+                && (h.Status == (byte)HandoffStatus.Generated || h.Status == (byte)HandoffStatus.Sent)).ToListAsync();
+            foreach (var handoff in handoffs) handoff.AssignedSalesAgentId = target.Id;
+            var accounts = await _context.WhatsAppAccounts.Where(a => a.AssignedSalesAgentId == from.Id).ToListAsync();
+            foreach (var account in accounts) account.AssignedSalesAgentId = target.Id;
+            var snapshots = await _context.AiLeadAssignments.Where(a => a.EndedAt == null
+                && (a.PreviousSalesId == from.Id || a.PreviousConversationSalesId == from.Id)).ToListAsync();
+            foreach (var snapshot in snapshots)
+            {
+                if (snapshot.PreviousSalesId == from.Id) snapshot.PreviousSalesId = target.Id;
+                if (snapshot.PreviousConversationSalesId == from.Id) snapshot.PreviousConversationSalesId = target.Id;
+            }
             foreach (var chat in chats)
             {
                 chat.AssignedSalesAgentId = target.Id;
@@ -411,7 +509,7 @@ namespace RecruitmentSaaS.Controllers
             foreach (var lead in leads)
             {
                 lead.AssignedSalesId = target.Id;
-                lead.TeamManagerId = target.ManagerId ?? lead.TeamManagerId;
+                lead.TeamManagerId ??= target.ManagerId;
                 lead.UpdatedAt = now;
                 _context.LeadActivities.Add(new LeadActivity
                 {
@@ -427,9 +525,7 @@ namespace RecruitmentSaaS.Controllers
             }
             await _context.SaveChangesAsync();
 
-            var notifier = HttpContext.RequestServices.GetRequiredService<RecruitmentSaaS.Services.IInboxRealtimeNotifier>();
-            foreach (var chat in chats)
-                await notifier.ConversationAssignedAsync(chat.Id, chat.WhatsAppAccountId, previous[chat.Id], target.Id);
+            await NotifyChatsReassignedAsync(chats, from.Id, target.Id);
 
             if (chats.Count + leads.Count > 0)
             {
@@ -440,7 +536,7 @@ namespace RecruitmentSaaS.Controllers
                 }
                 catch { /* the move is saved; a failed notification must not undo it */ }
             }
-            return (chats.Count, leads.Count);
+            return (chats.Count, leads.Count, aiHeld);
         }
 
         /// <summary>
@@ -454,10 +550,20 @@ namespace RecruitmentSaaS.Controllers
             var team = user.ManagerId;
 
             var chats = await _context.WhatsAppConversations.Where(c => c.AssignedSalesAgentId == user.Id).ToListAsync();
+
+            // Look up each lead's team and each number's team once for all chats, not per chat.
+            var chatLeadIds = chats.Where(c => c.LeadId != null).Select(c => c.LeadId!.Value).Distinct().ToList();
+            var leadTeams = await _context.Leads.AsNoTracking().Where(l => chatLeadIds.Contains(l.Id))
+                .Select(l => new { l.Id, l.TeamManagerId }).ToDictionaryAsync(l => l.Id, l => l.TeamManagerId);
+            var accountTeams = new Dictionary<Guid, Guid?>();
+            foreach (var accountId in chats.Select(c => c.WhatsAppAccountId).Distinct())
+                accountTeams[accountId] = await WhatsAppScope.TeamOfAccountAsync(_context, accountId);
+
             foreach (var chat in chats)
             {
                 chat.AssignedSalesAgentId = null;
-                chat.PendingTeamManagerId = team;
+                var leadTeam = chat.LeadId != null && leadTeams.TryGetValue(chat.LeadId.Value, out var lt) ? lt : null;
+                chat.PendingTeamManagerId = leadTeam ?? accountTeams[chat.WhatsAppAccountId] ?? team;
                 chat.UpdatedAt = now;
             }
 
@@ -468,7 +574,7 @@ namespace RecruitmentSaaS.Controllers
             var leads = new List<Lead>();
             if (user.Role == 3 || user.Role == 8)
             {
-                leads = await _context.Leads.Where(l => l.AssignedSalesId == user.Id && !l.IsConverted).ToListAsync();
+                leads = await _context.Leads.Where(l => l.AssignedSalesId == user.Id).ToListAsync();
                 foreach (var lead in leads)
                 {
                     lead.AssignedSalesId = null;
@@ -489,9 +595,7 @@ namespace RecruitmentSaaS.Controllers
             }
             await _context.SaveChangesAsync();
 
-            var notifier = HttpContext.RequestServices.GetRequiredService<RecruitmentSaaS.Services.IInboxRealtimeNotifier>();
-            foreach (var chat in chats)
-                await notifier.ConversationAssignedAsync(chat.Id, chat.WhatsAppAccountId, user.Id, null);
+            await NotifyChatsReassignedAsync(chats, user.Id, null);
 
             if (team != null && chats.Count + leads.Count > 0)
             {
@@ -545,7 +649,7 @@ namespace RecruitmentSaaS.Controllers
                     return RedirectToAction("Users");
                 }
                 // A team leader with members would leave them without a team
-                if (user.Role == 7 && await _context.Users.AnyAsync(u => u.ManagerId == user.Id))
+                if (user.Role == 7 && await _context.Users.AnyAsync(u => u.ManagerId == user.Id || u.TeamMemberships.Any(m => m.ManagerId == user.Id)))
                 {
                     TempData["Error"] = $"{user.FullName} عنده موظفين في فريقه — انقلهم لفريق تاني الأول من \"إدارة الفريق\"";
                     return RedirectToAction("Users");
@@ -582,6 +686,8 @@ namespace RecruitmentSaaS.Controllers
             if (roleChanged)
             {
                 user.Role = (byte)role!.Value;
+                if (user.Role != 3)
+                    _context.RemoveRange(await _context.Set<TeleSalesTeamMembership>().Where(m => m.UserId == user.Id).ToListAsync());
                 if (user.Role != 3 && user.Role != 8) user.ManagerId = null; // only TeleSales / TeleSales manager belong to a team
             }
             await _context.SaveChangesAsync();

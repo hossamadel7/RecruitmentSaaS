@@ -26,6 +26,8 @@ namespace RecruitmentSaaS.Models.DTOs
 
     public class ConversationListItemDto
     {
+        public string? AdCountry { get; set; }
+        public string? RoutedCountry { get; set; }
         public Guid Id { get; set; }
         public string ContactName { get; set; } = string.Empty;
         public string ContactPhone { get; set; } = string.Empty;
@@ -56,6 +58,9 @@ namespace RecruitmentSaaS.Models.DTOs
 
     public class ConversationDetailDto : ConversationListItemDto
     {
+        /// <summary>Business number that received this contact's earliest recorded incoming message, across all chats.</summary>
+        public string? FirstContactAccountName { get; set; }
+        public string? FirstContactPhoneNumber { get; set; }
         public string? LostReason { get; set; }
         public Guid? LeadId { get; set; }
         public string? LeadFullName { get; set; }

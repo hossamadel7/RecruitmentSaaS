@@ -295,6 +295,13 @@ public partial class RecruitmentCrmContext
             entity.Property(e => e.UpdatedAt).HasPrecision(0);
         });
 
+        modelBuilder.Entity<TeleSalesTeamMembership>(e =>
+        {
+            e.ToTable("TeleSalesTeamMemberships", "demorecruitment");
+            e.HasKey(x => new { x.UserId, x.ManagerId });
+            e.HasOne(x => x.User).WithMany(x => x.TeamMemberships).HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.Manager).WithMany().HasForeignKey(x => x.ManagerId).OnDelete(DeleteBehavior.Restrict);
+        });
         ConfigureLeadForm(modelBuilder);
         ConfigureLeadRotation(modelBuilder);
 
@@ -304,6 +311,8 @@ public partial class RecruitmentCrmContext
         ConfigureAiOfficeBooking(modelBuilder);
         ConfigureAiChatLearning(modelBuilder);
         ApplyPostgresConventions(modelBuilder);   // last, so it covers every entity above
+        ConfigureAiSalesLearning(modelBuilder); // restore explicit JSON/vector types after legacy string conventions
+        ConfigureAiAdminLearning(modelBuilder);
         modelBuilder.Entity<AiCustomerMemory>().Property(x => x.ReviewedDetailsJson).HasColumnType("jsonb");
         modelBuilder.Entity<AiChatFactCandidate>().Property(x => x.SourceFingerprint).HasColumnType("text");
         // Opaque operation keys are case-sensitive; never inherit the legacy citext convention.

@@ -53,8 +53,11 @@ namespace RecruitmentSaaS.Controllers.Api
         private async Task<WhatsAppVisibility> VisibilityAsync() =>
             _visibility ??= await WhatsAppScope.ForUserAsync(_context, CurrentRole, CurrentUserId);
 
-        private async Task<bool> CanSeeAsync(WhatsAppConversation c) =>
-            WhatsAppScope.CanSee(await VisibilityAsync(), c.AssignedSalesAgentId, c.PendingTeamManagerId, c.WhatsAppAccountId, c.AssignedAiSalesAgentId);
+        private async Task<bool> CanSeeAsync(WhatsAppConversation c)
+        {
+            var leadTeam = c.LeadId == null ? null : await _context.Leads.Where(l => l.Id == c.LeadId).Select(l => l.TeamManagerId).SingleOrDefaultAsync();
+            return WhatsAppScope.CanSee(await VisibilityAsync(), c.AssignedSalesAgentId, c.PendingTeamManagerId, c.WhatsAppAccountId, c.AssignedAiSalesAgentId, leadTeam);
+        }
 
         // May a chat be given to this person? (the TeleSales manager: only their team)
         private async Task<bool> CanSeeAgentAsync(Guid agentId) =>
@@ -74,7 +77,8 @@ namespace RecruitmentSaaS.Controllers.Api
             [FromQuery] string? search = null,
             [FromQuery] bool blockedOnly = false,
             [FromQuery] int page = 1,
-            [FromQuery] int? pageSize = null)
+            [FromQuery] int? pageSize = null,
+            [FromQuery] string? country = null)
         {
             // The list grows as you scroll: the page asks for everything it has shown so far (up to 1000)
             var size = Math.Clamp(pageSize ?? PageSize, 1, 1000);
@@ -87,6 +91,13 @@ namespace RecruitmentSaaS.Controllers.Api
 
             if (accountId.HasValue)
                 query = query.Where(c => c.WhatsAppAccountId == accountId.Value);
+
+            if (!string.IsNullOrEmpty(country))
+            {
+                if (country != "unknown" && !CountryRouting.Countries.Contains(country))
+                    return BadRequest(new { error = "الدولة غير صحيحة" });
+                query = CountryRouting.FilterInboxCountry(query, country == "unknown" ? null : country);
+            }
 
             if (status.HasValue)
                 query = query.Where(c => c.Status == status.Value);
@@ -125,13 +136,15 @@ namespace RecruitmentSaaS.Controllers.Api
                     query = query.Where(c => c.AssignedSalesAgentId == userId);
                 else if (assigned == "unassigned")
                     query = query.Where(c => c.AssignedSalesAgentId == null && c.AssignedAiSalesAgentId == null);
+                else if (assigned == "ai")
+                    query = query.Where(c => c.AssignedAiSalesAgentId != null); // every chat the AI sales assistant handles
                 else if (Guid.TryParse(assigned, out var agentId))
                     query = query.Where(c => c.AssignedSalesAgentId == agentId);
             }
 
             // All chats of one TeleSales team (agents whose manager is <team>)
             if (team.HasValue)
-                query = query.Where(c => c.AssignedSalesAgent != null && c.AssignedSalesAgent.ManagerId == team.Value);
+                query = query.Where(c => c.AssignedSalesAgent != null && (c.AssignedSalesAgent.ManagerId == team.Value || c.AssignedSalesAgent.TeamMemberships.Any(m => m.ManagerId == team.Value)));
 
             if (!string.IsNullOrWhiteSpace(search))
             {
@@ -164,6 +177,8 @@ namespace RecruitmentSaaS.Controllers.Api
                     UnreadCount = c.UnreadCount,
                     LastMessageAt = c.LastMessageAt,
                     LeadCode = c.Lead != null ? c.Lead.LeadCode : null,
+                    AdCountry = c.Lead != null && c.Lead.AdCountry != null ? c.Lead.AdCountry : c.AdCountry,
+                    RoutedCountry = c.Lead != null ? c.Lead.RoutedCountry : null,
                     IntakeStatus = c.IntakeStatus,
                     LastMessagePreview = _context.WhatsAppMessages
                         .Where(m => m.ConversationId == c.Id)
@@ -236,6 +251,19 @@ namespace RecruitmentSaaS.Controllers.Api
                 IntakeJob = conversation.IntakeJob,
                 IntakeHandoffReason = conversation.IntakeHandoffReason
             };
+            // Use the message's receiving account: the current chat/account may have changed
+            // and outbound templates do not mean the customer has contacted that number.
+            var firstContact = await _context.WhatsAppMessages.AsNoTracking()
+                .Where(m => m.Conversation.ContactId == conversation.ContactId
+                    && m.Direction == (byte)MessageDirection.Incoming)
+                .OrderBy(m => m.WhatsAppTimestamp)
+                .ThenBy(m => m.CreatedAt)
+                .ThenBy(m => m.Id)
+                .Select(m => new { m.WhatsAppAccount.Name, m.WhatsAppAccount.DisplayPhoneNumber })
+                .FirstOrDefaultAsync();
+            dto.FirstContactAccountName = firstContact?.Name;
+            dto.FirstContactPhoneNumber = firstContact?.DisplayPhoneNumber;
+
             var windowCloses = await WindowClosesAtAsync(conversation.Id);
             dto.CanSendFreeText = windowCloses != null;
             dto.WindowClosesAt = windowCloses;
@@ -260,6 +288,8 @@ namespace RecruitmentSaaS.Controllers.Api
                     CampaignName = m.ReferralCampaign != null ? m.ReferralCampaign.Name : null
                 })
                 .FirstOrDefaultAsync();
+            dto.AdCountry = conversation.Lead?.AdCountry ?? conversation.AdCountry ?? CountryRouting.Detect(referral == null ? null : referral.ReferralHeadline + "\n" + referral.ReferralBody);
+            dto.RoutedCountry = conversation.Lead?.RoutedCountry;
             if (referral != null)
             {
                 dto.ReferralSourceId = referral.ReferralSourceId;
@@ -372,11 +402,18 @@ namespace RecruitmentSaaS.Controllers.Api
             ["text/plain"] = ("document", 16 * 1024 * 1024),
         };
 
+        private static bool IsSmallJson(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value) || value.Length > 16_000) return false;
+            try { using var _ = System.Text.Json.JsonDocument.Parse(value); return true; }
+            catch (System.Text.Json.JsonException) { return false; }
+        }
+
         // ── POST /api/conversations/{id}/media ────────────────────────────────
         // multipart: file, caption? — photo, voice note (audio/ogg opus), video or document
         [HttpPost("{id:guid}/media")]
         [RequestSizeLimit(20 * 1024 * 1024)]
-        public async Task<IActionResult> SendMedia(Guid id, IFormFile? file, [FromForm] string? caption, CancellationToken ct)
+        public async Task<IActionResult> SendMedia(Guid id, IFormFile? file, [FromForm] string? caption, [FromForm] string? recordingInfo, CancellationToken ct)
         {
             if (file == null || file.Length == 0) return BadRequest(new { error = "لم يتم اختيار ملف" });
 
@@ -463,6 +500,23 @@ namespace RecruitmentSaaS.Controllers.Api
                 NewValueJson = $"{{\"type\":\"{kind.type}\",\"mime\":\"{mime}\",\"bytes\":{file.Length}}}",
                 CreatedAt = now
             });
+            // Voice note recorder diagnostics from the browser (device, mic, recorder used, interruptions),
+            // kept to trace notes that arrive cut up. Query: AuditLogs where EventType = 'VoiceNoteRecorded'.
+            if (kind.type == "audio" && IsSmallJson(recordingInfo))
+            {
+                _context.AuditLogs.Add(new AuditLog
+                {
+                    Id = Guid.NewGuid(),
+                    ActorId = CurrentUserId,
+                    ActorType = 1,
+                    EventType = "VoiceNoteRecorded",
+                    EntityType = "WhatsAppMessage",
+                    EntityId = message.Id,
+                    NewValueJson = recordingInfo,
+                    Ipaddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
+                    CreatedAt = now
+                });
+            }
             await _context.SaveChangesAsync(ct);
 
             await _notifier.NewMessageAsync(message, conversation.AssignedSalesAgentId, CurrentUserName);
@@ -713,6 +767,11 @@ namespace RecruitmentSaaS.Controllers.Api
             if (!await CanSeeAsync(conversation))
                 return Forbid();
 
+            // An assigned chat stays unread until its own salesperson opens it, so an Admin or manager
+            // looking at it does not hide new customer messages from the salesperson.
+            if (conversation.AssignedSalesAgentId != null && conversation.AssignedSalesAgentId != CurrentUserId)
+                return Ok(new { success = true, cleared = false, unreadCount = conversation.UnreadCount });
+
             if (conversation.UnreadCount != 0)
             {
                 conversation.UnreadCount = 0;
@@ -721,7 +780,7 @@ namespace RecruitmentSaaS.Controllers.Api
                 await _notifier.UnreadCountUpdatedAsync(conversation.Id, conversation.WhatsAppAccountId, 0, conversation.AssignedSalesAgentId);
             }
 
-            return Ok(new { success = true });
+            return Ok(new { success = true, cleared = true, unreadCount = 0 });
         }
 
         // ── POST /api/conversations/{id}/assign ───────────────────────────────

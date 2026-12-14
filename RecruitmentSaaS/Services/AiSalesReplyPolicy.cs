@@ -9,6 +9,21 @@ public static class AiSalesReplyPolicy
     public static AiDraftProposal? Create(AiSalesContext context)
     {
         var latest = context.RecentMessages.LastOrDefault();
+        var language = context.Language ?? "ar-EG";
+        if (language == "ar-EG") return CreateEgyptian(context);
+        if (latest?.Speaker != "customer" || latest.Type is not ("Text" or "TranscribedAudio")) return null;
+        var text = IntakeScript.Normalize(latest.Text);
+        if (IntakeScript.NotInterested(text) || Regex.IsMatch(text, @"\b(?:unsubscribe|not interested|do not contact|stop messaging|stop contacting)\b|لا اريد التواصل|لا ارغب|mesh mehtam|msh mehtam"))
+            return Local(AiSalesLanguage.SafeLocal("stop", language), "stop", "Customer contact refusal; staff stop workflow required.");
+        if (IntakeScript.WantsPerson(text) || Regex.IsMatch(text, @"\b(?:speak to (?:a |an )?(?:human|person|agent)|talk to (?:a |an )?(?:human|person|agent)|human agent)\b|موظف بشري|التحدث الي موظف|akallem (?:7ad|had|mowazaf)"))
+            return Local(AiSalesLanguage.SafeLocal("handoff", language), "handoff", "Customer requested staff; no further intake required.");
+        if (Regex.IsMatch(text.Trim(), @"^(?:i(?:'ll| will) think (?:about it)?|let me think|hafakar|hafakkar|سافكر|سافكر في الامر)[.! ]*$"))
+            return new(AiSalesLanguage.SafeLocal("thinking", language), "acknowledgement", "Customer needs time; no pressure.", false, [], "local-policy");
+        return null; // Business replies must be generated in the customer's language from current facts.
+    }
+    private static AiDraftProposal? CreateEgyptian(AiSalesContext context)
+    {
+        var latest = context.RecentMessages.LastOrDefault();
         if (latest?.Speaker != "customer" || latest.Type is not ("Text" or "TranscribedAudio")) return null;
         var text = IntakeScript.Normalize(latest.Text);
         // A refusal takes precedence even if the same message also asks for a person.
@@ -22,7 +37,7 @@ public static class AiSalesReplyPolicy
         var plain = Regex.Replace(text, @"[^\p{L}\p{N}\s]", " ");
         plain = Regex.Replace(plain, @"\s+", " ").Trim();
         if (Regex.IsMatch(plain, @"^(?:طيب |تمام |انا )?(?:هفكر|حافكر|هفكر شويه|هفكر وارد عليك|هفكر و ارد عليك|محتاج وقت افكر|محتاج وقت|خليني افكر)(?: يا فندم)?$"))
-            return new("تمام يا فندم، خد وقتك. لو احتجت توضيح أي نقطة أنا معاك.",
+            return new("تمام يا فندم خد وقتك براحتك، وأنا معاك في أي وقت 🤝",
                 "acknowledgement", "Customer requests time; no sales pitch or contact-stop action.", false, [], "local-policy");
 
         var previousReply = context.RecentMessages.LastOrDefault(m => m.Speaker != "customer")?.Text ?? "";
@@ -53,11 +68,13 @@ public static class AiSalesReplyPolicy
                 : Local("المكتب مغلق يوم الجمعة يا فندم. نراجع مع الموظف يوم تاني مناسب للزيارة.", "handoff", "Approved Fact states Friday closure; no appointment created.", [fact.Id]);
         }
         // This is an information handoff, never rejection of the applicant or a hiring decision.
-        if (text.Contains("السعوديه"))
+        if (text.Contains("السعوديه") && !context.Knowledge.Any(k => k.Kind == AiKnowledgeKind.Fact && k.ValidUntil > DateTime.UtcNow &&
+            Has(IntakeScript.Normalize(k.Title + " " + k.Content), "السعوديه", "سعودي", "saudi")))
             return Local("استفسار حضرتك عن السعودية محتاج مراجعة من مسؤول الشركة قبل ما نأكد تفاصيل أي عرض.", "handoff", "Unsupported market request; do not infer that the company has no other-country vacancies.");
         var profession = IntakeScript.Normalize(context.Customer.Profession ?? "");
         var asksAvailability = Has(text, "متاح", "في شغل", "في وظيفه", "في فرصه", "في مكان", "موجود");
-        if ((Has(text, "سواق", "سائق") || Has(profession, "سواق", "سائق")) && asksAvailability)
+        if ((Has(text, "سواق", "سائق") || Has(profession, "سواق", "سائق")) && asksAvailability &&
+            !context.Knowledge.Any(k => k.Kind == AiKnowledgeKind.Fact && k.ValidUntil > DateTime.UtcNow && Has(IntakeScript.Normalize(k.Title), "سواق", "سائق", "driver")))
         {
             var destination = context.DestinationCountry == "غير محدد" ? "البلد المناسبة" : context.DestinationCountry;
             return new($"مش عندي تأكيد حاليًا إن شغل سواق متاح في {destination}. لو مناسب لحضرتك شغل تاني، أقولك الوظائف المتاحة؟",

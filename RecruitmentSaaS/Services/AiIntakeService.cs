@@ -22,10 +22,13 @@ namespace RecruitmentSaaS.Services
         private readonly IInboxRealtimeNotifier _notifier;
         private readonly INotificationService _notifications;
         private readonly ILogger<AiIntakeService> _logger;
+        private readonly AiVoiceOptions? _voice;
 
         public AiIntakeService(RecruitmentCrmContext context, IWhatsAppCloudApiService cloudApi, IInboxRealtimeNotifier notifier,
-                               INotificationService notifications, ILogger<AiIntakeService> logger, AiSalesControlService controls)
+                               INotificationService notifications, ILogger<AiIntakeService> logger, AiSalesControlService controls,
+                               Microsoft.Extensions.Options.IOptions<AiVoiceOptions>? voiceOptions = null)
         {
+            _voice = voiceOptions?.Value;
             _context = context;
             _controls = controls;
             _cloudApi = cloudApi;
@@ -112,6 +115,8 @@ namespace RecruitmentSaaS.Services
                                         && m.MessageType != (byte)WhatsAppMessageType.Unsupported
                                         && (lastOut == null || m.WhatsAppTimestamp >= lastOut.WhatsAppTimestamp)).ToList();
             if (fresh.Count == 0) return;
+            // A voice note is still being turned into text: answer once it is ready (the transcriber queues this turn again).
+            if (fresh.Any(m => VoiceTranscriptionService.IsPending(_voice, m, DateTime.UtcNow))) return;
             if (fresh.All(m => string.IsNullOrWhiteSpace(m.TextBody)))
             {
                 conversation.IntakeNoTextCount++;
@@ -295,6 +300,7 @@ namespace RecruitmentSaaS.Services
                     m.ReferralCampaignId,
                     m.ReferralSourceId,
                     m.ReferralHeadline,
+                    m.ReferralBody,
                     CampaignName = m.ReferralCampaign != null ? m.ReferralCampaign.Name : null,
                     CampaignUtm = m.ReferralCampaign != null ? m.ReferralCampaign.UtmCampaign : null
                 })
@@ -340,9 +346,16 @@ namespace RecruitmentSaaS.Services
                 lead.UtmCampaign ??= Cut(referral.CampaignUtm ?? referral.CampaignName ?? referral.ReferralHeadline, 200);
                 lead.UtmContent ??= Cut(referral.ReferralSourceId, 200);
             }
+            lead.Age ??= conversation.IntakeAge;
+            if (referral != null && lead.AdCountry == null)
+            {
+                lead.AdText = AdText(referral.ReferralHeadline, referral.ReferralBody);
+                lead.AdCountry = CountryRouting.Detect(lead.AdText);
+            }
             conversation.LeadId = lead.Id;
 
-            if (lead.AssignedAiSalesAgentId != null)
+            // A chat the AI sales agent owns stays with it: a chat can't have a salesperson and the AI at once.
+            if (lead.AssignedAiSalesAgentId != null || conversation.AssignedAiSalesAgentId != null)
             {
                 var configuredThreshold = settings.SeniorAgeThreshold == 0 ? (byte)45 : settings.SeniorAgeThreshold;
                 lead.Age ??= conversation.IntakeAge;
@@ -355,6 +368,9 @@ namespace RecruitmentSaaS.Services
                 return; // Phase 1 records the handoff; it never sends an AI sales reply.
             }
             await using var assignmentTransaction = await _context.Database.BeginTransactionAsync(ct);
+            // Intake can finish after staff transferred the chat or disabled its former owner.
+            var currentAgent = await ChatAssignmentPolicy.ResolveAsync(_context,
+                conversation.AssignedSalesAgentId, lead.AssignedSalesId, ct);
             var threshold = settings.SeniorAgeThreshold == 0 ? (byte)45 : settings.SeniorAgeThreshold;
             var atOrAboveAge = conversation.IntakeAge != null && conversation.IntakeAge >= threshold;
 
@@ -381,18 +397,20 @@ namespace RecruitmentSaaS.Services
                 }
             }
 
-            var toRotation = lead.AssignedSalesId == null
+            var toRotation = currentAgent == null
                 && conversation.IntakeAge != null
                 && (atOrAboveAge || settings.AiUnderAgeToRotation);
 
-            Guid? agentId = lead.AssignedSalesId;
+            Guid? agentId = currentAgent;
+            if (agentId == null && lead.AdCountry != null)
+                agentId = await CountryRouting.AssignAsync(_context, lead, ct);
             // Under the age on a team's number: that team's "أقل من السن" rotation, when the team set one
-            if (agentId == null && conversation.IntakeAge != null && !atOrAboveAge && team != null)
+            if (agentId == null && lead.AdCountry == null && conversation.IntakeAge != null && !atOrAboveAge && team != null)
                 agentId = await LeadDistributor.NextInTeamAsync(_context, team.Value, atOrAboveAge: false, ct);
-            if (agentId == null && toRotation)
+            if (agentId == null && lead.AdCountry == null && toRotation)
             {
                 agentId = team != null
-                    ? await LeadDistributor.NextTeleSalesAsync(_context, _context.Users.Where(u => u.ManagerId == team), LeadDistributor.TeamScope(team.Value), ct)
+                    ? await LeadDistributor.NextTeleSalesAsync(_context, _context.Users.Where(u => (u.ManagerId == team || u.TeamMemberships.Any(m => m.ManagerId == team))), LeadDistributor.TeamScope(team.Value), ct)
                     : await LeadDistributor.NextTeleSalesAsync(_context, _context.Users, LeadDistributor.AllScope, ct);
             }
 
@@ -404,13 +422,15 @@ namespace RecruitmentSaaS.Services
                 lead.AssignedSalesId = agentId;
                 conversation.AssignedSalesAgentId = agentId;
                 conversation.PendingTeamManagerId = null;
+                if (conversation.IntakeAge == null) conversation.IntakeHandoffReason = NoAgeReason + " — اتوزع على دولة الإعلان";
                 var agent = await _context.Users.AsNoTracking().FirstAsync(u => u.Id == agentId, ct);
                 _context.LeadActivities.Add(new LeadActivity
                 {
                     Id = Guid.NewGuid(),
                     LeadId = lead.Id,
                     ActivityType = 8,
-                    Description = $"سجّل عن طريق المساعد الآلي على واتساب واتعيّن لـ {agent.FullName} (توزيع بالدور)",
+                    Description = $"سجّل عن طريق المساعد الآلي على واتساب واتعيّن لـ {agent.FullName} (توزيع بالدور"
+                                  + (conversation.IntakeAge == null ? " — من غير السن، حسب دولة الإعلان)" : ")"),
                     ActorType = 2,
                     CreatedAt = now
                 });
@@ -427,6 +447,7 @@ namespace RecruitmentSaaS.Services
             {
                 // Under the age (or no salesperson available): waits with the team leader, like the form
                 conversation.PendingTeamManagerId = team;
+                if (conversation.IntakeAge == null) conversation.IntakeHandoffReason = NoAgeReason;
                 await _context.SaveChangesAsync(ct);
                 await assignmentTransaction.CommitAsync(ct);
                 await SendAsync(conversation, AiMessages.Get(settings, AiMessages.DoneWaiting), ct);
@@ -459,7 +480,7 @@ namespace RecruitmentSaaS.Services
             var link = $"/Inbox/Index?c={conversationId}";
             var ids = team == null
                 ? await _context.Users.Where(u => u.IsActive && u.Role == 1).Select(u => u.Id).ToListAsync(ct)   // general number: admins
-                : await _context.Users.Where(u => u.IsActive && (u.Id == team || (u.Role == 8 && u.ManagerId == team))).Select(u => u.Id).ToListAsync(ct);
+                : await _context.Users.Where(u => u.IsActive && (u.Id == team || (u.Role == 8 && (u.ManagerId == team || u.TeamMemberships.Any(m => m.ManagerId == team))))).Select(u => u.Id).ToListAsync(ct);
             foreach (var id in ids) await NotifyAsync(id, title, body, link);
         }
 
@@ -516,9 +537,32 @@ namespace RecruitmentSaaS.Services
 
         // ── Timeouts ────────────────────────────────────────────────────────
 
+        private const string NoAgeReason = "العميل ما ردش على السن";
+
+        private static string? AdText(string? headline, string? body) =>
+            Cut(string.Join("\n", new[] { headline, body }.Where(t => !string.IsNullOrWhiteSpace(t))), 3000);
+
+        /// <summary>
+        /// The customer never gave the age but came from a country ad whose rotation takes leads (the ad and team
+        /// a new lead from this chat gets in CompleteAsync). Chats the AI sales agent owns keep the team-leader hand-off.
+        /// </summary>
+        private async Task<bool> CanRouteByAdCountryAsync(WhatsAppConversation conversation, CancellationToken ct)
+        {
+            if (conversation.AssignedAiSalesAgentId != null) return false;
+            var ad = await _context.WhatsAppMessages.AsNoTracking()
+                .Where(m => m.ConversationId == conversation.Id && m.ReferralSourceId != null)
+                .OrderByDescending(m => m.WhatsAppTimestamp)
+                .Select(m => new { m.ReferralHeadline, m.ReferralBody })
+                .FirstOrDefaultAsync(ct);
+            var country = ad == null ? null : CountryRouting.Detect(AdText(ad.ReferralHeadline, ad.ReferralBody));
+            if (country == null) return false;
+            var team = await TeamOfAccountAsync(conversation.WhatsAppAccount, ct);
+            return await CountryRouting.TakesLeadsWithoutAgeAsync(_context, country, team, ct);
+        }
+
         /// <summary>
         /// Customers who stopped answering: with the age → routed after AiWaitAfterAgeMinutes;
-        /// without it → team leader after AiWaitNoAgeHours.
+        /// without it → after AiWaitNoAgeHours, the ad country's rotation (country ads) or else the team leader.
         /// </summary>
         public async Task SweepTimeoutsAsync(CancellationToken ct)
         {
@@ -528,27 +572,32 @@ namespace RecruitmentSaaS.Services
             var afterAge = TimeSpan.FromMinutes(settings.AiWaitAfterAgeMinutes > 0 ? settings.AiWaitAfterAgeMinutes : LeadFormSetting.DefaultAiWaitAfterAgeMinutes);
             var noAge = TimeSpan.FromHours(settings.AiWaitNoAgeHours > 0 ? settings.AiWaitNoAgeHours : LeadFormSetting.DefaultAiWaitNoAgeHours);
 
-            var waiting = await _context.WhatsAppConversations
-                .Include(c => c.Contact).Include(c => c.WhatsAppAccount)
+            var waiting = await _context.WhatsAppConversations.AsNoTracking()
                 .Where(c => c.IntakeStatus == (byte)IntakeStatus.Collecting)
-                .ToListAsync(ct);
-            foreach (var c in waiting)
+                .Select(c => c.Id).ToListAsync(ct);
+            foreach (var id in waiting)
             {
-                var quietSince = c.IntakeLastCustomerAt ?? c.IntakeStartedAt ?? now;
+                // Each chat starts clean, so one chat that fails to save can't make every later chat fail too.
+                _context.ChangeTracker.Clear();
                 try
                 {
-                    await using var gate = await ConversationLock.AcquireAsync(_context, "conversation:" + c.Id, ct);
-                    await _context.Entry(c).ReloadAsync(ct);
-                    if (c.IntakeStatus != (byte)IntakeStatus.Collecting) continue;
-                    quietSince = c.IntakeLastCustomerAt ?? c.IntakeStartedAt ?? now;
+                    await using var gate = await ConversationLock.AcquireAsync(_context, "conversation:" + id, ct);
+                    var c = await _context.WhatsAppConversations.Include(x => x.Contact).Include(x => x.WhatsAppAccount)
+                        .SingleOrDefaultAsync(x => x.Id == id, ct);
+                    if (c == null || c.IntakeStatus != (byte)IntakeStatus.Collecting) continue;
+                    var quietSince = c.IntakeLastCustomerAt ?? c.IntakeStartedAt ?? now;
                     if (c.IntakeAge != null && now - quietSince >= afterAge)
                         await CompleteAsync(c, settings, ct);
                     else if (c.IntakeAge == null && now - quietSince >= noAge)
-                        await HandOffAsync(c, "العميل ما ردش على السن", ct);
+                    {
+                        // No age, so the age rules can't route them, but a chat from a country ad goes to that country's rotation
+                        if (await CanRouteByAdCountryAsync(c, ct)) await CompleteAsync(c, settings, ct);
+                        else await HandOffAsync(c, NoAgeReason, ct);
+                    }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    _logger.LogError(ex, "AI assistant timeout handling failed for {ConversationId}", c.Id);
+                    _logger.LogError(ex, "AI assistant timeout handling failed for {ConversationId}", id);
                 }
             }
         }

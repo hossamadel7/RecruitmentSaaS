@@ -12,7 +12,7 @@
         { key: 'followup', icon: 'bi-calendar-event', label: 'متابعة', needsTime: true, timeLabel: 'يوم ووقت المتابعة' },
         { key: 'booked', icon: 'bi-building-check', label: 'حجز', needsTime: true, timeLabel: 'يوم ووقت الحجز في المكتب' },
         { key: 'visited', icon: 'bi-person-check-fill', label: 'حضر للمكتب' },
-        { key: 'turkey', icon: 'bi-geo-alt-fill', label: 'متواجد في تركيا' },
+        { key: 'turkey', icon: 'bi-geo-alt-fill', label: 'متواجد في الدولة' },
         { key: 'lost', icon: 'bi-x-circle', label: 'خسارة', needsReason: true }
     ];
     function outcomeOf(key) { return OUTCOMES.filter(function (o) { return o.key === key; })[0] || null; }
@@ -33,6 +33,7 @@
         accounts: [],
         currentAccountId: null,
         currentFilter: 'all',
+        countryFilter: '',
         agentFilter: '',          // '' | 'agent:<id>' | 'team:<managerId>'  (admins/managers only)
         searchTerm: '',
         searchDebounce: null,
@@ -159,7 +160,9 @@
                 params.set('outcome', state.currentFilter); break;
         }
 
+        if (state.countryFilter) params.set('country', state.countryFilter);
         if (state.agentFilter === 'unassigned') params.set('assigned', 'unassigned');
+        else if (state.agentFilter === 'ai') params.set('assigned', 'ai');
         else if (state.agentFilter.indexOf('agent:') === 0) params.set('assigned', state.agentFilter.slice(6));
         else if (state.agentFilter.indexOf('team:') === 0) params.set('team', state.agentFilter.slice(5));
 
@@ -181,7 +184,7 @@
 
     async function initAgentFilter() {
         var select = document.getElementById('agent-filter');
-        if (!select || !USER.canAssign) return;
+        if (!select || (!USER.canAssign && !USER.readOnly)) return;
 
         var agents = await getAgents();
 
@@ -195,7 +198,8 @@
         order.sort(function (x, y) { return teams[x].name.localeCompare(teams[y].name, 'ar'); });
 
         var html = '<option value="">كل المندوبين</option>' +
-            '<option value="unassigned" id="pending-option">⏳ في انتظار التعيين</option>';
+            '<option value="unassigned" id="pending-option">⏳ في انتظار التعيين</option>' +
+            '<option value="ai">🤖 مساعد المبيعات (AI)</option>';
         if (USER.role === '7' && teams[USER.id]) html += '<option value="team:' + esc(USER.id) + '">👥 فريقي</option>';
         if (USER.role === '8') html += '<option value="agent:' + esc(USER.id) + '">💬 محادثاتي أنا</option>'; // the head's own chats
         order.forEach(function (mgrId) {
@@ -222,7 +226,7 @@
 
     function setFilterChip(filter) {
         state.currentFilter = filter;
-        document.querySelectorAll('.inbox-filter-chip').forEach(function (c) {
+        document.querySelectorAll('#filter-row .inbox-filter-chip').forEach(function (c) {
             c.classList.toggle('active', c.dataset.filter === filter);
         });
     }
@@ -252,6 +256,21 @@
         loadConversations();
     }
 
+    function inboxCountry(c) { return c.routedCountry || c.adCountry; }
+    function countryDisplayName(country) { return country === 'ارمينيا' ? 'أرمينا' : country; }
+
+    function countryAssignment(c) {
+        var html = countryBadge(inboxCountry(c));
+        if (c.routedCountry && c.adCountry && c.routedCountry !== c.adCountry) {
+            html += '<span class="country-transfer-note">تم التوزيع من ' + esc(countryDisplayName(c.adCountry)) + ' إلى ' + esc(countryDisplayName(c.routedCountry)) + '</span>';
+        }
+        return html;
+    }
+
+    function countryBadge(country) {
+        return '<span class="conv-country-pill' + (country ? '' : ' unknown') + '" title="الدولة الحالية">' + esc(countryDisplayName(country) || 'غير محدد') + '</span>';
+    }
+
     function renderConversationList() {
         var listEl = document.getElementById('conversation-list');
 
@@ -267,7 +286,7 @@
                 '<div class="conversation-row' + (c.unreadCount > 0 ? ' unread' : '') + (c.id === state.selectedConversationId ? ' selected' : '') + '" data-id="' + c.id + '">' +
                 '  <div class="conv-avatar">' + initials(name) + '</div>' +
                 '  <div class="conv-body">' +
-                '    <div class="conv-top-row"><span class="conv-name">' + (c.isBlocked ? '<i class="bi bi-slash-circle-fill text-danger" title="محظور"></i> ' : '') + esc(name) + '</span><span class="conv-time">' + listTime(c.lastMessageAt) + '</span></div>' +
+                '    <div class="conv-top-row"><span class="conv-name-group"><span class="conv-name">' + (c.isBlocked ? '<i class="bi bi-slash-circle-fill text-danger" title="محظور"></i> ' : '') + esc(name) + '</span>' + countryBadge(inboxCountry(c)) + '</span><span class="conv-time">' + listTime(c.lastMessageAt) + '</span></div>' +
                 '    <div class="conv-bottom-row">' +
                 '      <div class="conv-preview">' + (c.intakeStatus === 1 ? '<span class="conv-ai-badge" title="المساعد الآلي بيجمع البيانات">🤖</span>' : '') + listPreview(c) + '</div>' +
                 (c.unreadCount > 0 ? '<span class="conv-unread-badge">' + c.unreadCount + '</span>' : '') +
@@ -315,7 +334,7 @@
 
     // What the AI assistant has collected (and whether it's still talking)
     function intakeBox(c) {
-        if (c.assignedAiSalesAgentId) return '<div class="intake-box"><strong>🤖 المبيعات الافتراضية — مراقبة فقط</strong><p>أي رد منك يوقف تحكم المساعد.</p><a href="/AiSalesAdmin?conversationId=' + encodeURIComponent(c.id) + '">إدارة التحكم</a></div>';
+        if (c.assignedAiSalesAgentId) return '<div class="intake-box"><strong>🤖 مساعد المبيعات</strong><p>أي رد منك يوقف تحكم المساعد. الرد التلقائي حسب إعدادات التفعيل.</p><a href="/AiSalesAdmin?conversationId=' + encodeURIComponent(c.id) + '">إدارة التحكم</a>' + (String(USER.role) === '1' ? ' · <a href="/AiSalesTraining/AdminChannel?conversationId=' + encodeURIComponent(c.id) + '">اسأل المدير</a>' : '') + '</div>';
         if (!c.intakeStatus) return '';
         var state = { 1: '🤖 المساعد الآلي بيجمع البيانات', 2: '✅ المساعد الآلي جمع البيانات', 3: '⚠️ المساعد الآلي حوّل المحادثة', 4: '👤 موظف استلم المحادثة من المساعد' }[c.intakeStatus] || '';
         function row(label, v) { return '<div class="intake-row"><span>' + label + '</span><strong>' + (v != null && v !== '' ? esc(v) : '<span class="intake-missing">لسه</span>') + '</strong></div>'; }
@@ -375,6 +394,13 @@
         var blockedBanner = document.getElementById('chat-contact-blocked');
         var composer = document.getElementById('chat-composer');
         if (!banner || !composer) return;
+        if (USER.readOnly) {
+            banner.hidden = true;
+            if (blockedBanner) blockedBanner.hidden = true;
+            composer.hidden = true;
+            composer.querySelectorAll('textarea, button, input').forEach(function (el) { el.disabled = true; });
+            return;
+        }
         banner.hidden = blocked || !closed;
         if (blockedBanner) blockedBanner.hidden = !blocked;
         composer.classList.toggle('is-locked', closed);
@@ -591,6 +617,8 @@
         var text = (type === 1 || type === 7 || type === 8 || type === 9 || !hasMediaShown)
             ? (m.textBody || (hasMediaShown ? '' : mediaPlaceholderText(m)))
             : (type === 5 ? '' : (m.textBody || ''));
+        // A customer's voice note shows its automatic transcript under the player
+        var transcript = type === 4 && !isOut && hasMediaShown && !!text;
 
         var failure = isOut && m.status === 6
             ? '<div class="bubble-error"><i class="bi bi-exclamation-triangle-fill"></i> ' + failureText(m.errorMessage) + '</div>'
@@ -606,10 +634,10 @@
         return '<div class="chat-bubble-row ' + (isOut ? 'outgoing' : 'incoming') + '" data-message-id="' + m.id + '"' +
             (isOut && m.senderUserName ? ' data-sender="' + esc(m.senderUserName) + '"' : '') + '>' +
             '<div class="' + classes + '" dir="' + (text && !hasMediaShown ? textDir(text) : 'rtl') + '">' + sender + media +
-            (text ? '<span class="bubble-text">' + linkify(text) + '</span>' : '') +
+            (text ? '<span class="bubble-text' + (transcript ? ' voice-transcript' : '') + '">' + (transcript ? '<i class="bi bi-mic-fill" title="نص الرسالة الصوتية"></i> ' : '') + linkify(text) + '</span>' : '') +
             meta + failure +
             '</div>' +
-            (m.id && m.status !== 6 && m.status !== 2 && (text || hasMediaShown)
+            (!USER.readOnly && m.id && m.status !== 6 && m.status !== 2 && (text || hasMediaShown)
                 ? '<button type="button" class="bubble-forward-btn" data-forward="' + m.id + '" title="تحويل الرسالة لمحادثة تانية"><i class="bi bi-forward-fill"></i></button>'
                 : '') +
             '</div>';
@@ -678,6 +706,18 @@
         return labels[m.messageType] || 'رسالة مش ظاهرة (نوعها مش بيوصل عن طريق واتساب API)';
     }
 
+    // A voice note's text arrived a few seconds after the voice note itself
+    function showTranscript(payload) {
+        if (!payload || !payload.text) return;
+        var bubble = document.querySelector('.chat-bubble-row[data-message-id="' + payload.messageId + '"] .chat-bubble');
+        if (!bubble || bubble.querySelector('.bubble-text')) return;
+        var span = document.createElement('span');
+        span.className = 'bubble-text voice-transcript';
+        span.innerHTML = '<i class="bi bi-mic-fill" title="نص الرسالة الصوتية"></i> ' + linkify(payload.text);
+        bubble.insertBefore(span, bubble.querySelector('.bubble-meta'));
+        bubble.classList.add('has-text');
+    }
+
     function updateBubbleStatus(payload) {
         var row = document.querySelector('.chat-bubble-row[data-message-id="' + payload.messageId + '"] .bubble-meta');
         if (!row) return;
@@ -693,7 +733,11 @@
     }
 
     async function markRead(id) {
-        try { await api('/api/conversations/' + id + '/read', { method: 'POST' }); } catch (e) { /* non-fatal */ }
+        if (USER.readOnly) return;
+        var result = null;
+        try { result = await api('/api/conversations/' + id + '/read', { method: 'POST' }); } catch (e) { /* non-fatal */ }
+        // The server keeps an assigned chat unread until its own salesperson opens it.
+        if (result && result.cleared === false) return;
         patchListRow(id, { unreadCount: 0 });
         loadAccounts();
     }
@@ -784,7 +828,7 @@
         return 5;
     }
 
-    async function sendMedia(blob, fileName, caption, toConversationId) {
+    async function sendMedia(blob, fileName, caption, toConversationId, recordingInfo) {
         var conversationId = toConversationId || state.selectedConversationId;
         if (!conversationId || !blob) return;
         if (conversationId !== state.selectedConversationId) {
@@ -792,6 +836,7 @@
             var bg = new FormData();
             bg.append('file', blob, fileName);
             if (caption) bg.append('caption', caption);
+            if (recordingInfo) bg.append('recordingInfo', recordingInfo);
             fetch('/api/conversations/' + conversationId + '/media', { method: 'POST', body: bg, headers: csrfHeaders() }).catch(function () { });
             return;
         }
@@ -817,6 +862,7 @@
         var form = new FormData();
         form.append('file', blob, fileName);
         if (caption) form.append('caption', caption);
+        if (recordingInfo) form.append('recordingInfo', recordingInfo);
 
         try {
             var res = await fetch('/api/conversations/' + conversationId + '/media', { method: 'POST', body: form, headers: csrfHeaders() });
@@ -901,6 +947,11 @@
     var OPUS_CDN = 'https://cdn.jsdelivr.net/npm/opus-recorder@8.0.5/dist/';
     var recorder = null, recordTimer = null, recordStart = 0, opusReady = null;
 
+    // Echo cancellation and noise suppression are for calls. On some phones the phone itself does them and
+    // cuts the mic to pure silence between words, so the voice note sounds chopped. Nothing plays while
+    // recording, so there is no echo to cancel (WhatsApp records the same way). Auto volume stays on.
+    var VOICE_MIC = { audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } };
+
     function loadScript(src) {
         return new Promise(function (resolve, reject) {
             var el = document.createElement('script');
@@ -974,26 +1025,38 @@
     var CAPTURE_PROCESSOR =
         'class VoiceCapture extends AudioWorkletProcessor {' +
         '  constructor() { super(); this.buf = new Float32Array(' + CAPTURE_BLOCK + '); this.n = 0; this.on = true; this.ended = false;' +
+        // diagnostics: how much sound really arrived, and how often the mic sent pure silence (muted / interrupted)
+        '    this.st = { quanta: 0, frames: 0, noInput: 0, silentQuanta: 0, longestSilentQuanta: 0, silentRuns: 0 }; this.run = 0;' +
         '    this.port.onmessage = (e) => {' +
         '      if (e.data === "pause") this.on = false;' +
         '      else if (e.data === "resume") this.on = true;' +
-        '      else if (e.data === "stop" && !this.ended) { this.ended = true; if (this.n) this.port.postMessage(this.buf); this.port.postMessage("end"); }' +
+        '      else if (e.data === "stop" && !this.ended) { this.ended = true; if (this.n) this.port.postMessage(this.buf); this.port.postMessage({ stats: this.st }); this.port.postMessage("end"); }' +
         '    }; }' +
         '  process(inputs) {' +
         '    if (this.ended) return false;' +
         '    var ch = inputs[0] && inputs[0][0];' +
-        '    if (ch && this.on) for (var i = 0; i < ch.length; i++) {' +
+        '    if (!this.on) return true;' +
+        '    var s = this.st; s.quanta++;' +
+        '    if (!ch) { s.noInput++; return true; }' +
+        '    var loud = false;' +
+        '    for (var i = 0; i < ch.length; i++) {' +
+        '      if (ch[i] !== 0) loud = true;' +
         '      this.buf[this.n++] = ch[i];' +
         '      if (this.n === ' + CAPTURE_BLOCK + ') { this.port.postMessage(this.buf); this.buf = new Float32Array(' + CAPTURE_BLOCK + '); this.n = 0; }' +
         '    }' +
+        '    s.frames += ch.length;' +
+        '    if (loud) this.run = 0;' +
+        '    else { s.silentQuanta++; if (this.run === 0) s.silentRuns++; this.run++; if (this.run > s.longestSilentQuanta) s.longestSilentQuanta = this.run; }' +
         '    return true; } }' +
         'registerProcessor("voice-capture", VoiceCapture);';
 
     // Records `stream` to an Ogg/Opus file. Resolves once recording has really started.
-    async function startOpusCapture(stream, workerUrl, onFile) {
+    async function startOpusCapture(stream, workerUrl, onFile, diag) {
         var Ctx = window.AudioContext || window.webkitAudioContext;
         if (!Ctx || typeof AudioWorkletNode === 'undefined') throw new Error('no audio worklet');
         var ctx = new Ctx(), worker = null;
+        diag.ctxRate = ctx.sampleRate;
+        ctx.onstatechange = function () { diagEvent(diag, 'ctx-' + ctx.state); };
         try {
             if (!ctx.audioWorklet) throw new Error('no audio worklet');
             if (!captureModuleUrl) captureModuleUrl = URL.createObjectURL(new Blob([CAPTURE_PROCESSOR], { type: 'application/javascript' }));
@@ -1007,6 +1070,7 @@
                 finished = true;
                 try { worker.terminate(); } catch (e) { }
                 try { ctx.close(); } catch (e) { }
+                diag.pages = pages.length;
                 onFile(new Blob(pages, { type: 'audio/ogg' }));
             };
             await new Promise(function (resolve, reject) {
@@ -1015,7 +1079,7 @@
                 worker.onmessage = function (e) {
                     var m = e.data && e.data.message;
                     if (m === 'ready') { clearTimeout(timer); resolve(); }
-                    else if (m === 'page') pages.push(e.data.page);
+                    else if (m === 'page') { pages.push(e.data.page); if (e.data.samplePosition) diag.encodedSamples = e.data.samplePosition; }
                     else if (m === 'done') finish();
                 };
                 worker.postMessage({
@@ -1029,7 +1093,8 @@
             var source = ctx.createMediaStreamSource(stream);
             var node = new AudioWorkletNode(ctx, 'voice-capture', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit' });
             node.port.onmessage = function (e) {
-                if (e.data === 'end') { worker.postMessage({ command: 'done' }); setTimeout(finish, 5000); }
+                if (e.data === 'end') { diag.stopToEndMs = diag.stoppedAt ? Math.round(performance.now() - diag.stoppedAt) : null; worker.postMessage({ command: 'done' }); setTimeout(function () { if (!finished) diagEvent(diag, 'encoder-done-timeout'); finish(); }, 5000); }
+                else if (e.data && e.data.stats) diag.capture = e.data.stats;
                 else worker.postMessage({ command: 'encode', buffers: [e.data] });
             };
             var silent = ctx.createGain(); silent.gain.value = 0;   // keeps the graph running without playing the mic back
@@ -1085,30 +1150,95 @@
         document.getElementById('recorder-play').innerHTML = '<i class="bi bi-play-fill"></i>';
     }
 
+    // ── Voice note diagnostics ──
+    // Saved on the server with each voice note (audit log "VoiceNoteRecorded"), so a note that
+    // arrives cut up can be traced to the device, mic, recorder used and what interrupted it.
+    function newRecordingDiag() {
+        return {
+            v: 1, path: null, ua: navigator.userAgent, startedAt: new Date().toISOString(),
+            t0: performance.now(), events: [], fallbackErrors: []
+        };
+    }
+
+    function diagEvent(diag, name) {
+        if (!diag || diag.events.length >= 120) return;
+        diag.events.push([Math.round(performance.now() - diag.t0), name]);
+    }
+
+    // Mic details and events: label shows a Bluetooth headset, mute/unmute shows the phone taking the mic away
+    function watchMic(diag, stream) {
+        var track = stream && stream.getAudioTracks()[0];
+        if (!track) return;
+        var s = track.getSettings ? track.getSettings() : {};
+        diag.mic = {
+            label: track.label, sampleRate: s.sampleRate, channelCount: s.channelCount, sampleSize: s.sampleSize,
+            latency: s.latency, echoCancellation: s.echoCancellation, noiseSuppression: s.noiseSuppression, autoGainControl: s.autoGainControl
+        };
+        track.addEventListener('mute', function () { diagEvent(diag, 'mic-mute'); });
+        track.addEventListener('unmute', function () { diagEvent(diag, 'mic-unmute'); });
+        track.addEventListener('ended', function () { diagEvent(diag, 'mic-ended'); });
+    }
+
+    function summarizeDiag(diag, blob) {
+        delete diag.t0; delete diag.stoppedAt;
+        diag.bytes = blob ? blob.size : 0;
+        var flags = [];
+        var c = diag.capture, rate = diag.ctxRate;
+        if (c && rate) {
+            diag.capturedMs = Math.round(c.frames / rate * 1000);
+            diag.longestSilenceMs = Math.round(c.longestSilentQuanta * 128 / rate * 1000);
+            if (diag.activeMs && diag.capturedMs < diag.activeMs * 0.9) flags.push('audio-missing');   // less sound than time recorded
+            if (diag.longestSilenceMs >= 300) flags.push('mic-silent-gap');                            // mic sent pure zeros
+            if (c.noInput) flags.push('no-input-quanta');
+        }
+        if (diag.encodedSamples && diag.activeMs && diag.encodedSamples / 48 < diag.activeMs * 0.9) flags.push('encoded-short');
+        if (diag.mic && diag.mic.sampleRate && rate && diag.mic.sampleRate !== rate) flags.push('rate-mismatch');
+        if (diag.path !== 'worklet') flags.push('fallback-' + diag.path);
+        diag.events.forEach(function (ev) {
+            if (/^(mic-|ctx-(suspended|interrupted)|hidden|pagehide|encoder-)/.test(ev[1]) && flags.indexOf(ev[1]) < 0) flags.push(ev[1]);
+        });
+        diag.flags = flags;
+        return diag;
+    }
+
+    document.addEventListener('visibilitychange', function () {
+        if (recorder && recorder.session.diag) diagEvent(recorder.session.diag, document.hidden ? 'hidden' : 'visible');
+    });
+    window.addEventListener('pagehide', function () {
+        if (recorder && recorder.session.diag) diagEvent(recorder.session.diag, 'pagehide');
+    });
+
     function finishRecording(blob, ext, conversationId, session) {
         if (recorder && recorder.session === session) { showRecorderBar(false); recorder = null; }
         if (session.cancelled || !blob || blob.size < 1200) return; // deleted, or a mis-tap
-        sendMedia(blob, 'voice-' + Date.now() + '.' + ext, null, conversationId);
+        var info = null;
+        try { info = session.diag ? JSON.stringify(summarizeDiag(session.diag, blob)) : null; } catch (e) { info = null; }
+        sendMedia(blob, 'voice-' + Date.now() + '.' + ext, null, conversationId, info);
     }
 
     async function startRecording() {
         if (recorder || !state.selectedConversationId) return;
         var conversationId = state.selectedConversationId;
-        var session = { cancelled: false };
+        var session = { cancelled: false, diag: newRecordingDiag() };
+        var diag = session.diag;
         var previewMime = pickPreviewType();
+        diag.previewMime = previewMime;
         var micStream = null;
         try {
             var captureWorkerUrl = await loadOpusRecorder();
-            micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            micStream = await navigator.mediaDevices.getUserMedia(VOICE_MIC);
+            watchMic(diag, micStream);
             var capturePreview = null;
             var capture = await startOpusCapture(micStream, captureWorkerUrl, function (blob) {
                 var done = function () { finishRecording(blob, 'ogg', conversationId, session); };
                 if (capturePreview) capturePreview.stop().then(done, done);
                 else { micStream.getTracks().forEach(function (t) { t.stop(); }); done(); }
-            });
+            }, diag);
+            diag.path = 'worklet';
             // the same microphone stream, recorded plainly, only for listening while paused
             if (previewMime !== null) {
-                try { capturePreview = chunkRecorder(micStream, previewMime); } catch (e) { capturePreview = null; }
+                try { capturePreview = chunkRecorder(micStream, previewMime); diag.preview = true; }
+                catch (e) { capturePreview = null; diag.preview = false; }
             }
             recorder = {
                 session: session, conversationId: conversationId, paused: false,
@@ -1127,23 +1257,28 @@
                 return;
             }
             if (micStream) micStream.getTracks().forEach(function (t) { t.stop(); });
+            diag.fallbackErrors.push('worklet: ' + ((e && (e.name + ' ' + e.message)) || e));
             /* older browser: fall back to the previous recorders below */
         }
         try {
             var workerUrl = await loadOpusRecorder();
             if (!window.Recorder || !window.Recorder.isRecordingSupported()) throw new Error('opus unsupported');
-            var rec = new window.Recorder({ encoderPath: workerUrl, numberOfChannels: 1, encoderSampleRate: 48000, streamPages: false, maxFramesPerPage: 40 });
+            var rec = new window.Recorder({ encoderPath: workerUrl, mediaTrackConstraints: VOICE_MIC.audio, numberOfChannels: 1, encoderSampleRate: 48000, streamPages: false, maxFramesPerPage: 40 });
             var preview = null;
             rec.ondataavailable = function (bytes) {
                 if (preview) preview.stop();
+                if (rec.encodedSamplePosition) diag.encodedSamples = rec.encodedSamplePosition;
                 finishRecording(new Blob([bytes], { type: 'audio/ogg' }), 'ogg', conversationId, session);
             };
             await rec.start();
+            diag.path = 'opus-recorder';
+            if (rec.audioContext) diag.ctxRate = rec.audioContext.sampleRate;
+            if (rec.stream) watchMic(diag, rec.stream);
             if (conversationId !== state.selectedConversationId) { session.cancelled = true; rec.stop(); return; } // left while the mic was opening
             // WhatsApp needs the Ogg/Opus file above; a second, plain recording is only for listening while paused
             if (previewMime !== null) {
-                try { preview = chunkRecorder(await navigator.mediaDevices.getUserMedia({ audio: true }), previewMime); }
-                catch (e) { preview = null; }
+                try { preview = chunkRecorder(await navigator.mediaDevices.getUserMedia(VOICE_MIC), previewMime); diag.preview = 'second-mic'; }
+                catch (e) { preview = null; diag.preview = false; }
             }
             recorder = {
                 session: session, conversationId: conversationId, paused: false,
@@ -1154,13 +1289,16 @@
             };
             showRecorderBar(true);
             return;
-        } catch (e) { /* fall back to the browser recorder below */ }
+        } catch (e) { diag.fallbackErrors.push('opus-recorder: ' + ((e && (e.name + ' ' + e.message)) || e)); /* fall back to the browser recorder below */ }
 
         var mime = pickMediaRecorderType();
         if (!mime) { alert('المتصفح ده مش بيدعم تسجيل رسائل صوتية لواتساب'); return; }
         try {
-            var stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            var stream = await navigator.mediaDevices.getUserMedia(VOICE_MIC);
+            watchMic(diag, stream);
             var cr = chunkRecorder(stream, mime);
+            diag.path = 'media-recorder';
+            diag.mime = mime;
             if (conversationId !== state.selectedConversationId) { cr.stop(); return; }
             var baseType = mime.split(';')[0];
             var ext = baseType === 'audio/ogg' ? 'ogg' : baseType === 'audio/mpeg' ? 'mp3' : 'm4a';
@@ -1179,6 +1317,8 @@
     function stopRecording(cancel) {
         if (!recorder) return;
         recorder.session.cancelled = !!cancel;
+        var diag = recorder.session.diag;
+        if (diag) { diag.activeMs = Math.round(recorderElapsed()); diag.stoppedAt = performance.now(); diagEvent(diag, 'stop'); }
         stopRecordPreview();
         recorder.stop();
         if (cancel) { showRecorderBar(false); recorder = null; }
@@ -1190,12 +1330,14 @@
             stopRecordPreview();
             recorder.resume();
             recorder.paused = false;
+            diagEvent(recorder.session.diag, 'resume');
             recordStart = Date.now();
             setRecorderPaused(false);
         } else {
             recordElapsed += Date.now() - recordStart;
             recorder.pause();
             recorder.paused = true;
+            diagEvent(recorder.session.diag, 'pause');
             setRecorderPaused(true);
         }
     }
@@ -1308,9 +1450,12 @@
             intakeBox(c) +
             '<div class="customer-field"><span class="customer-field-label">السن</span><span class="customer-field-value">' + (c.age != null ? esc(c.age) + ' سنة' : 'غير معروف') + '</span></div>' +
             (c.job ? '<div class="customer-field"><span class="customer-field-label">الوظيفة</span><span class="customer-field-value">' + esc(c.job) + '</span></div>' : '') +
+            '<div class="customer-field"><span class="customer-field-label">دولة الإعلان</span><span class="customer-field-value">' + countryAssignment(c) + '</span></div>' +
             '<div class="customer-field"><span class="customer-field-label">رقم الواتساب المستقبِل</span><span class="customer-field-value">' + esc(c.whatsAppAccountName) + '</span></div>' +
+            '<div class="customer-field"><span class="customer-field-label">أول رقم تواصل معه العميل</span><span class="customer-field-value">' +
+                (c.firstContactPhoneNumber ? esc(c.firstContactAccountName || '') + ' (<bdi dir="ltr">' + esc(c.firstContactPhoneNumber) + '</bdi>)' : 'لم يتواصل بعد') + '</span></div>' +
             (c.referralSourceId ? '<div class="customer-field"><span class="customer-field-label">مصدر المحادثة</span><span class="customer-field-value">' +
-                esc(c.referralCampaignName || c.referralHeadline || 'إعلان Meta') +
+                esc((c.adCountry ? 'إعلان ' + countryDisplayName(c.adCountry) + ' — ' : '') + (c.referralCampaignName || c.referralHeadline || 'إعلان Meta')) +
                 '<small style="display:block;color:var(--text-muted);margin-top:3px">Ad ID: ' + esc(c.referralSourceId) + '</small></span></div>' : '') +
             '<div class="customer-field"><span class="customer-field-label">المندوب المسؤول</span>' + agentField + '</div>' +
             '<div class="customer-field"><span class="customer-field-label">حالة العميل</span>' +
@@ -1502,6 +1647,13 @@
         document.getElementById('cp-note-add-btn').addEventListener('click', function () { addNote(c.id); });
 
         loadNotes(c.id);
+        if (USER.readOnly) {
+            body.querySelectorAll('input, select, textarea, button').forEach(function (el) { el.disabled = true; });
+            body.querySelector('.cp-save-bar').hidden = true;
+            document.getElementById('cp-note-input').hidden = true;
+            document.getElementById('cp-note-add-btn').hidden = true;
+            body.querySelector('.outcome-quick').hidden = true;
+        }
     }
 
     var agentsCache = null;
@@ -1625,6 +1777,7 @@
         });
 
         state.hub.on('MessageStatusUpdated', function (payload) { updateBubbleStatus(payload); });
+        state.hub.on('MessageTranscribed', function (payload) { showTranscript(payload); });
 
         state.hub.on('UnreadCountUpdated', function (payload) {
             var conv = state.conversations.find(function (c) { return c.id === payload.conversationId; });
@@ -1653,6 +1806,17 @@
 
     // ── Wiring ───────────────────────────────────────────────────────────────
     function bindEvents() {
+        document.getElementById('country-filter-row').addEventListener('click', function (e) {
+            var chip = e.target.closest('[data-country]');
+            if (!chip) return;
+            state.countryFilter = chip.dataset.country;
+            document.querySelectorAll('#country-filter-row [data-country]').forEach(function (c) {
+                var selected = c.dataset.country === state.countryFilter;
+                c.classList.toggle('active', selected);
+                c.setAttribute('aria-pressed', selected ? 'true' : 'false');
+            });
+            loadConversations();
+        });
         document.getElementById('filter-row').addEventListener('click', function (e) {
             var chip = e.target.closest('.inbox-filter-chip');
             if (!chip) return;
@@ -1736,6 +1900,11 @@
 
     function init() {
         if (!USER.isOrgWide) document.getElementById('inbox-app').classList.add('is-agent');
+        if (USER.canAssign || USER.readOnly) {
+            var filters = new URLSearchParams(location.search);
+            if (filters.get('team')) state.agentFilter = 'team:' + filters.get('team');
+            else if (filters.get('agent')) state.agentFilter = 'agent:' + filters.get('agent');
+        }
         // From the "deactivated — chats waiting" notification
         if (USER.canAssign && new URLSearchParams(location.search).get('f') === 'pending') state.agentFilter = 'unassigned';
         loadAccounts();
@@ -1755,6 +1924,11 @@
         var c = state.selectedConversation;
         if (!c || !USER.canAssign) return;
         var agents = await getAgents();
+        var aiTransfer = null;
+        if (String(USER.role) === '1') {
+            try { aiTransfer = await api('/api/ai-sales/conversations/' + c.id + '/transfer-options'); }
+            catch (_) { /* Human transfers remain available when AI setup is unavailable. */ }
+        }
 
         document.getElementById('transfer-current').innerHTML = 'المسؤول دلوقتي: <strong>' +
             esc(c.assignedSalesAgentName || 'غير مخصص') + '</strong>';
@@ -1779,6 +1953,24 @@
                     '<i class="bi bi-chevron-left"></i></button>';
             }).join('');
         }).join('') || '<div class="text-muted text-center py-3">مفيش موظفين تانيين</div>';
+        if (aiTransfer) {
+            var aiGroup = document.createElement('div');
+            aiGroup.className = 'transfer-group'; aiGroup.textContent = 'مساعد المبيعات بالذكاء الاصطناعي';
+            list.prepend(aiGroup);
+            (aiTransfer.agents || []).forEach(function (a) {
+                var b = document.createElement('button'); b.type = 'button'; b.className = 'transfer-item';
+                b.dataset.id = a.id; b.dataset.name = a.displayName; b.dataset.ai = 'true';
+                b.disabled = !aiTransfer.enabled || !a.available || !!aiTransfer.currentAgentId;
+                var avatar = document.createElement('span'); avatar.className = 'conv-avatar'; avatar.textContent = '🤖';
+                var name = document.createElement('span'); name.className = 'transfer-name';
+                name.textContent = a.displayName + (a.id === aiTransfer.currentAgentId ? ' — المسؤول الحالي' : a.paused ? ' — متوقف مؤقتًا' : !a.available ? ' — مكتمل العدد' : '');
+                b.append(avatar, name); aiGroup.after(b);
+            });
+            if (!aiTransfer.agents?.length || !aiTransfer.enabled) {
+                var help = document.createElement('a'); help.className = 'd-block p-2'; help.href = '/AiSalesAdmin/Index';
+                help.textContent = 'إعداد مساعد المبيعات وتفعيله لهذا الحساب'; aiGroup.after(help);
+            }
+        }
 
         search.oninput = function () {
             var q = search.value.trim().toLowerCase();
@@ -1800,6 +1992,8 @@
             document.getElementById('tc-to').textContent = initials(item.dataset.name);
             document.getElementById('tc-text').innerHTML = 'تحويل محادثة <strong>' + esc(customer) + '</strong><br>من <strong>' +
                 esc(c.assignedSalesAgentName || 'غير مخصص') + '</strong> إلى <strong>' + esc(item.dataset.name) + '</strong>؟';
+            if (item.dataset.ai) document.getElementById('tc-text').append(document.createElement('br'),
+                document.createTextNode('سيتم تحويل هذه المحادثة فقط مع الاحتفاظ بمسؤول ملف العميل. الرد التلقائي يخضع لإعدادات التفعيل الحالية.'));
             document.getElementById('tc-error').hidden = true;
             pickParts.forEach(function (el) { if (el) el.hidden = true; });
             confirmBox.hidden = false;
@@ -1812,7 +2006,9 @@
             okBtn.disabled = true;
             okBtn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> جارٍ التحويل...';
             try {
-                var res = await api('/api/conversations/' + c.id + '/assign', { method: 'POST', body: JSON.stringify({ agentId: item.dataset.id }) });
+                var res = item.dataset.ai
+                    ? await api('/api/ai-sales/conversations/' + c.id + '/assign', { method: 'POST', headers: { 'Idempotency-Key': 'inbox-ai:' + c.id + ':' + aiTransfer.version + ':' + item.dataset.id }, body: JSON.stringify({ agentId: item.dataset.id, expectedVersion: aiTransfer.version }) })
+                    : await api('/api/conversations/' + c.id + '/assign', { method: 'POST', body: JSON.stringify({ agentId: item.dataset.id }) });
                 modal.hide();
                 if (state.selectedConversationId === c.id) {
                     var detail = await api('/api/conversations/' + c.id);

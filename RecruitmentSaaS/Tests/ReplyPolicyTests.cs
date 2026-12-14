@@ -66,7 +66,7 @@ public sealed class ReplyPolicyTests
     public void Driver_availability_followups_answer_directly_without_stopping_the_sales_conversation(string question)
     {
         var context = new AiSalesContext(new(null, 37, "سواق", null, null, "", 0),
-            [new(Guid.NewGuid(), "customer", "Text", question, DateTime.UtcNow)], [], "عمان");
+            [new(Guid.NewGuid(), "customer", "Text", question, DateTime.UtcNow)], [], DestinationCountry: "عمان");
         var reply = AiSalesReplyPolicy.Create(context)!;
         Assert.Equal("qualification", reply.Intent);
         Assert.False(reply.NeedsHuman);

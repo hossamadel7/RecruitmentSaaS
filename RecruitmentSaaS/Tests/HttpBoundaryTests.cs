@@ -22,7 +22,7 @@ namespace RecruitmentSaaS.Tests;
 
 public sealed partial class FoundationTests
 {
-    private async Task<WebApplication> StartHttpAsync(Seed seed)
+    private async Task<WebApplication> StartHttpAsync(Seed seed, bool training = false, bool adminCoaching = false)
     {
         // Deliberately do not run production Program or load its settings/workers.
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing", ContentRootPath = Path.GetTempPath() });
@@ -31,17 +31,33 @@ public sealed partial class FoundationTests
         builder.Services.AddDbContext<RecruitmentCrmContext>(o => o.UseNpgsql(fixture.ConnectionString));
         builder.Services.Configure<AiSalesOptions>(o => { o.Enabled = true; o.TenantId = seed.Tenant; });
         builder.Services.AddScoped<AiSalesControlService>();
+        await using var trainingDb = fixture.Create();
+        var trainingAccount = await trainingDb.WhatsAppConversations.Where(c => c.Id == seed.Chat).Select(c => c.WhatsAppAccountId).SingleAsync();
+        builder.Services.Configure<AiSalesLearningOptions>(o => { o.Enabled = training; o.PrivacyApproved = true; o.ExternalProcessingApproved = true;
+            o.ApprovedAccountIds = [trainingAccount]; o.HoldoutPercentage = 0; });
+        builder.Services.AddScoped<AiLearningSourceService>();
+        builder.Services.AddScoped<AiSalesLearningService>();
+        builder.Services.AddScoped<AiSemanticKnowledgeService>();
+        builder.Services.AddScoped<AiSalesEvaluationService>();
+        builder.Services.AddScoped<AiSalesCrmActionService>();
+        builder.Services.Configure<AiAdminLearningOptions>(o => { o.Enabled = adminCoaching; o.PrivateRoutingEnabled = adminCoaching; o.ApprovedAccountIds = [trainingAccount]; });
+        builder.Services.AddScoped<AiAdminLearningService>();
+        builder.Services.AddScoped<AiAdminDraftResumer>();
+        builder.Services.AddSingleton<IAiLearningProvider>(LearningProvider().Object);
         builder.Services.Configure<AiSalesEngineOptions>(o => o.DraftsEnabled = true);
         builder.Services.AddScoped<AiSalesContextService>();
         builder.Services.AddScoped<AiSalesDraftService>();
         builder.Services.AddScoped<AiSalesImprovementService>();
         builder.Services.Configure<AiSalesDispatchOptions>(_ => { });
         builder.Services.AddScoped<AiSalesDispatchService>();
+        builder.Services.AddScoped<AiAutoReplyDiagnostics>();
         builder.Services.Configure<AiChatLearningOptions>(_ => { });
         builder.Services.AddScoped<AiChatLearningService>();
         builder.Services.AddScoped<AiChatFactService>();
         builder.Services.AddSingleton<IWhatsAppCloudApiService>(Moq.Mock.Of<IWhatsAppCloudApiService>(Moq.MockBehavior.Strict));
         builder.Services.AddSingleton<IInboxRealtimeNotifier>(Moq.Mock.Of<IInboxRealtimeNotifier>());
+        builder.Services.AddSingleton<INotificationService>(Moq.Mock.Of<INotificationService>());
+        builder.Services.AddScoped<CustomerOutcomeService>();
         builder.Services.Configure<AiOfficeBookingOptions>(o => o.Enabled = true);
         builder.Services.AddScoped<AiOfficeBookingService>();
         builder.Services.AddScoped<AiSalesOperationsService>();
@@ -51,13 +67,17 @@ public sealed partial class FoundationTests
         builder.Services.AddSingleton<IAiVoiceTranscriber>(Moq.Mock.Of<IAiVoiceTranscriber>(Moq.MockBehavior.Strict));
         builder.Services.AddSingleton<IAiSalesDraftProvider>(Moq.Mock.Of<IAiSalesDraftProvider>());
         builder.Services.AddScoped<ConversationMutationFilter>();
-        builder.Services.AddControllersWithViews(o => o.Filters.AddService<ConversationMutationFilter>())
+        builder.Services.AddControllersWithViews(o =>
+            {
+                o.Filters.Add<MonitoringReadOnlyFilter>(int.MinValue);
+                o.Filters.AddService<ConversationMutationFilter>();
+            })
             .AddApplicationPart(typeof(AiSalesController).Assembly);
         builder.Services.AddAntiforgery(o => o.HeaderName = "RequestVerificationToken");
         builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, SyntheticAuth>("Test", _ => { });
         builder.Services.AddAuthorization();
         var app = builder.Build();
-        app.UseAuthentication(); app.UseAuthorization(); app.MapControllers();
+        app.UseAuthentication(); app.UseAuthorization(); app.MapControllers(); app.MapDefaultControllerRoute();
         app.MapGet("/test-token", (HttpContext ctx, IAntiforgery antiforgery) =>
             Results.Text(antiforgery.GetAndStoreTokens(ctx).RequestToken!));
         await app.StartAsync(); return app;
