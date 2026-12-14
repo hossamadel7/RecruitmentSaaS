@@ -49,6 +49,9 @@ public sealed class ReplyPolicyTests
         Assert.True(AiSalesContextService.MatchesDestination("عُمان — الوظائف والرواتب", "عمان"));
         Assert.False(AiSalesContextService.MatchesDestination("تركيا — الراتب والسكن", "عمان"));
         Assert.False(AiSalesContextService.MatchesDestination("الخدمة في تركيا وعمان", "عمان"));
+        Assert.True(AiSalesContextService.MatchesDestination("شغلنا في تركيا فقط، ومفيش عروض للسعودية حاليًا", "تركيا"));
+        Assert.False(AiSalesContextService.MatchesDestination("عروض السعودية والرواتب", "تركيا"));
+        Assert.False(AiSalesContextService.MatchesDestination("أرمينيا — الوظائف", "عمان"));
     }
 
     [Fact]

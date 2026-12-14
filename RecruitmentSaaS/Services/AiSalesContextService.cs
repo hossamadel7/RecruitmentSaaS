@@ -106,7 +106,11 @@ public sealed class AiSalesContextService(RecruitmentCrmContext db, AiSemanticKn
         var mentioned = new[] { (Token: "تركيا", Country: "تركيا"), (Token: "عمان", Country: "عمان"),
             (Token: "السعوديه", Country: "السعودية"), (Token: "ارمينيا", Country: "أرمينيا") }
             .Where(x => normalized.Contains(x.Token)).Select(x => x.Country).Distinct().ToArray();
-        return mentioned.Length == 0 || mentioned.All(c => c == destinationCountry);
+        if (mentioned.Length == 0) return true;
+        if (!mentioned.Contains(destinationCountry)) return false;
+        // Only Oman and Turkey are routed destinations, so those two must never mix in one entry.
+        // Other countries named next to the lead's own (e.g. "no Saudi offers") are scope context, not a second market.
+        return !mentioned.Any(c => c != destinationCountry && c is "تركيا" or "عمان");
     }
 
     public static string Fingerprint(AiSalesContext context) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(context))));
