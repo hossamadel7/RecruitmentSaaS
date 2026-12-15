@@ -6,8 +6,8 @@ using RecruitmentSaaS.Models.Entities;
 namespace RecruitmentSaaS.Services;
 
 /// <summary>
-/// Ends inactive AI ownership without deleting the conversation or its memory. A later customer
-/// message makes the conversation eligible for the normal under-age assignment worker again.
+/// Ends inactive AI ownership without deleting the conversation or its memory. Nothing gives the chat
+/// back to the AI afterwards; only the lead distribution settings route a new lead to it.
 /// </summary>
 public sealed class AiAssignmentLifecycleService(IServiceScopeFactory scopes,
     ILogger<AiAssignmentLifecycleService> logger) : BackgroundService

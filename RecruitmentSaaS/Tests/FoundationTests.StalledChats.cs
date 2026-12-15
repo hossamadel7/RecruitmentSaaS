@@ -32,7 +32,7 @@ public sealed partial class FoundationTests
         await AddMessageAsync(s.Chat, 1, DateTime.UtcNow.AddMinutes(-12));
         await using var db = fixture.Create();
         var tenant = await db.AiLeadAssignments.Where(a => a.ConversationId == s.Chat).Select(a => a.TenantId).SingleAsync();
-        var found = await AiUnderAgeAssignmentService.FindStalledAsync(db, tenant, DateTime.UtcNow, default);
+        var found = await AiStalledChatService.FindStalledAsync(db, tenant, DateTime.UtcNow, default);
         Assert.Contains(found, x => x.ConversationId == s.Chat && x.Stuck);
     }
 
@@ -45,7 +45,7 @@ public sealed partial class FoundationTests
         await AddMessageAsync(s.Chat, 1, DateTime.UtcNow.AddMinutes(-10.5), (byte)WhatsAppMessageType.Reaction);
         await using var db = fixture.Create();
         var tenant = await db.AiLeadAssignments.Where(a => a.ConversationId == s.Chat).Select(a => a.TenantId).SingleAsync();
-        var found = await AiUnderAgeAssignmentService.FindStalledAsync(db, tenant, DateTime.UtcNow, default);
+        var found = await AiStalledChatService.FindStalledAsync(db, tenant, DateTime.UtcNow, default);
         Assert.DoesNotContain(found, x => x.ConversationId == s.Chat);
     }
 
@@ -55,19 +55,17 @@ public sealed partial class FoundationTests
         var s = await AssignedToAiAsync();
         await using var db = fixture.Create();
         var tenant = await db.AiLeadAssignments.Where(a => a.ConversationId == s.Chat).Select(a => a.TenantId).SingleAsync();
-        Assert.DoesNotContain(await AiUnderAgeAssignmentService.FindStalledAsync(db, tenant, DateTime.UtcNow, default), x => x.ConversationId == s.Chat);
-        var later = await AiUnderAgeAssignmentService.FindStalledAsync(db, tenant, DateTime.UtcNow.AddMinutes(31), default);
+        Assert.DoesNotContain(await AiStalledChatService.FindStalledAsync(db, tenant, DateTime.UtcNow, default), x => x.ConversationId == s.Chat);
+        var later = await AiStalledChatService.FindStalledAsync(db, tenant, DateTime.UtcNow.AddMinutes(31), default);
         Assert.Contains(later, x => x.ConversationId == s.Chat && !x.Stuck);
     }
 
     [Fact]
-    public async Task An_AI_chat_whose_lead_is_outside_41_to_44_is_returned_to_sales_and_logged()
+    public async Task An_AI_chat_handed_to_sales_gets_a_salesperson_and_is_logged()
     {
-        var s = await AssignedToAiAsync();   // the seeded lead is 48: not the AI's under the owner's rule
+        var s = await AssignedToAiAsync();
         await using (var db = fixture.Create())
         {
-            var tenant = await db.AiLeadAssignments.Where(a => a.ConversationId == s.Chat).Select(a => a.TenantId).SingleAsync();
-            Assert.Contains(s.Chat, await AiUnderAgeAssignmentService.FindIneligibleAsync(db, tenant, default));
             Assert.NotNull(await Control(db, s).HandOffToSalesAsync(s.Chat, "test", default, "رجعت للمبيعات"));
         }
         await using (var db = fixture.Create())

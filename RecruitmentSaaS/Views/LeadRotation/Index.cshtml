@@ -139,10 +139,12 @@
                                 {
                                     <option value="@country" selected="@(rule.FallbackCountry == country)">تحويل إلى @CountryRouting.DisplayName(country)</option>
                                 }
+                                <option value="@CountryRouting.Ai" selected="@(rule.FallbackCountry == CountryRouting.Ai)">تحويل إلى المساعد الآلي (AI)</option>
                             </select>
                         </div>
                     </div>
-                    <p class="rr-help mt-2 mb-0">التحويل يتطلب إن الدولة البديلة تكون مفعّلة والسن مناسب لها@(isTeam ? " داخل نفس الفريق" : ""). لو مفيش موظف متاح، العميل يفضل بدون تعيين.</p>
+                    <p class="rr-help mt-2 mb-0">التحويل يتطلب إن الدولة البديلة تكون مفعّلة والسن مناسب لها@(isTeam ? " داخل نفس الفريق" : ""). لو مفيش موظف متاح، العميل يفضل بدون تعيين.
+                        المساعد الآلي: محادثة الواتساب تروح للمساعد الآلي المربوط برقم الواتساب ده؛ لو مفيش مساعد شغال على الرقم، العميل يستنى مسؤول الفريق.</p>
                 </div></div>
             }
             <h2 class="h6">توزيع الليدز على الموظفين</h2>

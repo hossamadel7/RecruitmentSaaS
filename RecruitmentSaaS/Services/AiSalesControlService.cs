@@ -236,20 +236,15 @@ public sealed class AiSalesControlService(RecruitmentCrmContext db, IOptions<AiS
             Change(control, ConversationControllerMode.Assisted, null, "IntakeCompleted", "Existing intake data retained; shadow only.");
     }
 
-    /// <summary>The owner's routing rule: 41–44 go to the AI (sold Oman). 20–44 from a Turkey ad also go to the AI,
-    /// which offers Oman because Turkey takes only 45+. Everyone else under 45 (20–40, under 20) stays with human sales.</summary>
-    public static bool AiHandlesAge(byte? age, string? adCountry) =>
-        age is >= 41 and <= 44 || (age is >= 20 and <= 44 && adCountry == "تركيا");
-
     /// <summary>
-    /// Routes an AI-eligible lead (see <see cref="AiHandlesAge"/>) to the active AI attached to this WhatsApp number.
+    /// Gives the lead's chat to the active AI attached to this WhatsApp number. Callers decide when: the lead
+    /// distribution settings (توزيع الليدز) chose the AI for this lead, or the lead already belongs to the AI.
     /// The caller owns the conversation lock and transaction (the intake completion path).
     /// </summary>
-    public async Task<AiSalesAgent?> TryAssignUnderAgeLockedAsync(Lead lead, WhatsAppConversation chat,
-        byte ageThreshold, string sourceReference, CancellationToken ct)
+    public async Task<AiSalesAgent?> TryAssignAiLockedAsync(Lead lead, WhatsAppConversation chat,
+        string reason, string sourceReference, CancellationToken ct)
     {
-        if (!Options.Enabled || Options.TenantId == Guid.Empty || lead.Age == null || lead.Age >= ageThreshold ||
-            !AiHandlesAge(lead.Age, lead.AdCountry) ||
+        if (!Options.Enabled || Options.TenantId == Guid.Empty ||
             lead.IsConverted || lead.IsDuplicate || lead.Status is 6 or 7 or 8 or 9 ||
             await db.WhatsAppContacts.AsNoTracking().AnyAsync(c => c.Id == chat.ContactId && c.IsBlocked, ct))
             return null;
@@ -276,7 +271,7 @@ public sealed class AiSalesControlService(RecruitmentCrmContext db, IOptions<AiS
             {
                 TenantId = Options.TenantId, LeadId = lead.Id, ConversationId = chat.Id, AgentId = agent.Id,
                 PreviousSalesId = lead.AssignedSalesId, PreviousConversationSalesId = chat.AssignedSalesAgentId,
-                Reason = "Automatic routing for lead under age threshold", SourceReference = sourceReference
+                Reason = reason, SourceReference = sourceReference
             });
         }
         else if (current.AgentId != agent.Id)
@@ -297,8 +292,7 @@ public sealed class AiSalesControlService(RecruitmentCrmContext db, IOptions<AiS
 
         var control = await GetControlAsync(chat, ct);
         if (control.Controller != ConversationControllerMode.Assisted)
-            Change(control, ConversationControllerMode.Assisted, null, "AutomaticallyAssignedUnderAge",
-                $"Lead age {lead.Age} is below threshold {ageThreshold}.");
+            Change(control, ConversationControllerMode.Assisted, null, "AutomaticallyAssigned", reason);
         return agent;
     }
 

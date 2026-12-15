@@ -83,7 +83,8 @@ namespace RecruitmentSaaS.Controllers
             var (key, candidates, _) = resolved.Value;
             var country = CountryRouting.CountryOfScope(key);
             if (country != null && (!ModelState.IsValid || minAge is null or < 16 || maxAge is null or > 100 || minAge > maxAge ||
-                (fallbackCountry != null && (!CountryRouting.Countries.Contains(fallbackCountry) || fallbackCountry == country))))
+                (fallbackCountry != null && fallbackCountry != CountryRouting.Ai &&
+                    (!CountryRouting.Countries.Contains(fallbackCountry) || fallbackCountry == country))))
             {
                 TempData["Error"] = "حدد السن من كام لكام بشكل صحيح (من 16 إلى 100)";
                 return RedirectToAction(nameof(Index), new { scope = key });

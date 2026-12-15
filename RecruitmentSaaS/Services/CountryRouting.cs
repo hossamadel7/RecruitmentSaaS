@@ -51,6 +51,17 @@ public static class CountryRouting
         return matches.Count == 1 ? matches[0] : null;
     }
 
+    /// <summary>The "لو السن خارج النطاق" choice in توزيع الليدز that sends the chat to the AI sales agent on its
+    /// WhatsApp number instead of another country. Stored in FallbackCountry; it is never a routed country.</summary>
+    public const string Ai = "ai";
+
+    /// <summary>The ad's country is on, the age is outside its range, and its out-of-range choice is the AI.</summary>
+    public static bool RoutesToAi(IEnumerable<CountryRoutingRule> rules, string? country, int? age)
+    {
+        var rule = rules.FirstOrDefault(r => r.Country == country && r.Enabled);
+        return rule != null && age != null && (age < rule.MinAge || age > rule.MaxAge) && rule.FallbackCountry == Ai;
+    }
+
     public static string? Destination(IEnumerable<CountryRoutingRule> rules, string country, int? age)
     {
         var rule = rules.FirstOrDefault(r => r.Country == country && r.Enabled);

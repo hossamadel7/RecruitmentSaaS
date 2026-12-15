@@ -357,11 +357,10 @@ namespace RecruitmentSaaS.Services
             // A chat the AI sales agent owns stays with it: a chat can't have a salesperson and the AI at once.
             if (lead.AssignedAiSalesAgentId != null || conversation.AssignedAiSalesAgentId != null)
             {
-                var configuredThreshold = settings.SeniorAgeThreshold == 0 ? (byte)45 : settings.SeniorAgeThreshold;
                 lead.Age ??= conversation.IntakeAge;
                 lead.InterestedJobTitle ??= conversation.IntakeJob;
-                var assignedAi = await _controls.TryAssignUnderAgeLockedAsync(lead, conversation, configuredThreshold,
-                    "Website lead joined WhatsApp", ct);
+                var assignedAi = await _controls.TryAssignAiLockedAsync(lead, conversation,
+                    "The lead already belongs to the AI.", "Website lead joined WhatsApp", ct);
                 conversation.IntakeStatus = (byte)IntakeStatus.Completed;
                 if (assignedAi == null) await _controls.CompleteIntakeLockedAsync(conversation, ct);
                 await _context.SaveChangesAsync(ct);
@@ -374,12 +373,15 @@ namespace RecruitmentSaaS.Services
             var threshold = settings.SeniorAgeThreshold == 0 ? (byte)45 : settings.SeniorAgeThreshold;
             var atOrAboveAge = conversation.IntakeAge != null && conversation.IntakeAge >= threshold;
 
-            if (!atOrAboveAge && conversation.IntakeAge != null)
+            // توزيع الليدز decides: the ad country's age range is missed and its out-of-range choice is the AI.
+            if (currentAgent == null && lead.AdCountry != null && conversation.IntakeAge != null &&
+                CountryRouting.RoutesToAi(await CountryRouting.RulesAsync(_context, lead.TeamManagerId, ct), lead.AdCountry, conversation.IntakeAge))
             {
                 lead.Age ??= conversation.IntakeAge;
                 lead.InterestedJobTitle ??= conversation.IntakeJob;
-                var aiAgent = await _controls.TryAssignUnderAgeLockedAsync(lead, conversation, threshold,
-                    "WhatsApp intake age routing", ct);
+                var aiAgent = await _controls.TryAssignAiLockedAsync(lead, conversation,
+                    $"Lead distribution: age {conversation.IntakeAge} is outside the {lead.AdCountry} range; its out-of-range choice is the AI.",
+                    "Lead distribution settings", ct);
                 if (aiAgent != null)
                 {
                     conversation.IntakeStatus = (byte)IntakeStatus.Completed;
@@ -387,7 +389,7 @@ namespace RecruitmentSaaS.Services
                     _context.LeadActivities.Add(new LeadActivity
                     {
                         Id = Guid.NewGuid(), LeadId = lead.Id, ActivityType = 8,
-                        Description = $"اتعيّن تلقائياً للمساعد الافتراضي لأن السن {conversation.IntakeAge} أقل من {threshold}",
+                        Description = $"اتعيّن تلقائياً للمساعد الآلي حسب توزيع الليدز: السن {conversation.IntakeAge} خارج سن {CountryRouting.DisplayName(lead.AdCountry)}",
                         ActorType = 2, CreatedAt = now
                     });
                     await _context.SaveChangesAsync(ct);
@@ -399,9 +401,7 @@ namespace RecruitmentSaaS.Services
 
             var toRotation = currentAgent == null
                 && conversation.IntakeAge != null
-                && (atOrAboveAge || settings.AiUnderAgeToRotation
-                    // Under 45 but not the AI's (20–40, under 20): human sales, never left waiting for the AI.
-                    || !AiSalesControlService.AiHandlesAge(conversation.IntakeAge, lead.AdCountry));
+                && (atOrAboveAge || settings.AiUnderAgeToRotation);
 
             Guid? agentId = currentAgent;
             if (agentId == null && lead.AdCountry != null)

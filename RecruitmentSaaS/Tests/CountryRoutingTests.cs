@@ -88,6 +88,24 @@ public class CountryRoutingTests
         Assert.Null(CountryRouting.Destination(rules, "تركيا", 30));
     }
 
+    [Theory]
+    [InlineData("تركيا", 38, true)]     // outside 45–80, out-of-range choice is the AI
+    [InlineData("تركيا", 19, true)]
+    [InlineData("تركيا", 45, false)]    // in range: Turkey's own rotation
+    [InlineData("تركيا", null, false)]  // no age: the range can't decide
+    [InlineData("عمان", 50, false)]     // out of range, but its choice is a country
+    [InlineData("سعودية", 30, false)]   // switched off
+    [InlineData(null, 30, false)]       // no ad country
+    public void Only_a_country_whose_out_of_range_choice_is_the_AI_sends_the_chat_to_it(string? country, int? age, bool expected)
+    {
+        CountryRoutingRule[] rules = [
+            new() { Country = "تركيا", Enabled = true, MinAge = 45, MaxAge = 80, FallbackCountry = CountryRouting.Ai },
+            new() { Country = "عمان", Enabled = true, MinAge = 21, MaxAge = 40, FallbackCountry = "تركيا" },
+            new() { Country = "سعودية", Enabled = false, MinAge = 40, MaxAge = 60, FallbackCountry = CountryRouting.Ai }];
+        Assert.Equal(expected, CountryRouting.RoutesToAi(rules, country, age));
+        if (expected) Assert.Null(CountryRouting.Destination(rules, country!, age)); // never a salesperson's country
+    }
+
     [Fact]
     public async Task Managers_edit_only_their_own_country_rotation()
     {

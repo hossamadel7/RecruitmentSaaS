@@ -50,20 +50,6 @@ public sealed class ReplyPolicyTests
         => Assert.Equal(expected, AiSalesContextService.ResolveDestinationCountry(configured, age));
 
     [Theory]
-    [InlineData((byte)45, null, false)]
-    [InlineData((byte)44, null, true)]
-    [InlineData((byte)41, null, true)]
-    [InlineData((byte)40, null, false)]
-    [InlineData((byte)25, null, false)]
-    [InlineData((byte)25, "تركيا", true)]
-    [InlineData((byte)20, "تركيا", true)]
-    [InlineData((byte)19, "تركيا", false)]
-    [InlineData((byte)19, null, false)]
-    [InlineData((byte)30, "عمان", false)]
-    public void Only_41_to_44_or_20_to_44_from_a_Turkey_ad_go_to_the_AI(byte age, string? adCountry, bool expected)
-        => Assert.Equal(expected, AiSalesControlService.AiHandlesAge(age, adCountry));
-
-    [Theory]
     [InlineData("ولو في عرض السعوديه المفروض اعرف العقد", true)]
     [InlineData("فيه شغل في أرمينيا؟", true)]
     [InlineData("عندكم تأشيرة حرة؟", true)]
