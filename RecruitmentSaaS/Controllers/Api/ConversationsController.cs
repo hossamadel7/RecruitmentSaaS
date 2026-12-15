@@ -56,8 +56,16 @@ namespace RecruitmentSaaS.Controllers.Api
         private async Task<bool> CanSeeAsync(WhatsAppConversation c)
         {
             var leadTeam = c.LeadId == null ? null : await _context.Leads.Where(l => l.Id == c.LeadId).Select(l => l.TeamManagerId).SingleOrDefaultAsync();
-            return WhatsAppScope.CanSee(await VisibilityAsync(), c.AssignedSalesAgentId, c.PendingTeamManagerId, c.WhatsAppAccountId, c.AssignedAiSalesAgentId, leadTeam);
+            var visible = WhatsAppScope.CanSee(await VisibilityAsync(), c.AssignedSalesAgentId, c.PendingTeamManagerId, c.WhatsAppAccountId, c.AssignedAiSalesAgentId, leadTeam);
+            _deniedBecauseAi = !visible && WhatsAppScope.IsHeldByAi(c.AssignedSalesAgentId, c.AssignedAiSalesAgentId);
+            return visible;
         }
+
+        // Set when the last CanSeeAsync refused a chat because the AI holds it, so the reply can say so.
+        private bool _deniedBecauseAi;
+        private IActionResult Denied() => _deniedBecauseAi
+            ? StatusCode(403, new { error = WhatsAppScope.HeldByAiMessage, heldByAi = true })
+            : Forbid();
 
         // May a chat be given to this person? (the TeleSales manager: only their team)
         private async Task<bool> CanSeeAgentAsync(Guid agentId) =>
@@ -220,7 +228,7 @@ namespace RecruitmentSaaS.Controllers.Api
 
             if (conversation == null) return NotFound();
             if (!await CanSeeAsync(conversation))
-                return Forbid();
+                return Denied();
 
             var dto = new ConversationDetailDto
             {
@@ -315,7 +323,7 @@ namespace RecruitmentSaaS.Controllers.Api
                 .FirstOrDefaultAsync(c => c.Id == id);
             if (conversation == null) return NotFound();
             if (!await CanSeeAsync(conversation))
-                return Forbid();
+                return Denied();
 
             var query = _context.WhatsAppMessages.AsNoTracking().Where(m => m.ConversationId == id);
             if (before.HasValue)
@@ -361,7 +369,7 @@ namespace RecruitmentSaaS.Controllers.Api
             var conversation = await _context.WhatsAppConversations.AsNoTracking().FirstOrDefaultAsync(c => c.Id == id, ct);
             if (conversation == null) return NotFound();
             if (!await CanSeeAsync(conversation))
-                return Forbid();
+                return Denied();
 
             var mediaId = await _context.WhatsAppMessages.AsNoTracking()
                 .Where(m => m.Id == messageId && m.ConversationId == id)
@@ -429,7 +437,7 @@ namespace RecruitmentSaaS.Controllers.Api
                 .FirstOrDefaultAsync(c => c.Id == id, ct);
             if (conversation == null) return NotFound();
             if (!await CanSeeAsync(conversation))
-                return Forbid();
+                return Denied();
             if (conversation.Contact.IsBlocked) return BadRequest(new { error = BlockedContactError });
             if (await WindowClosesAtAsync(conversation.Id) == null)
                 return BadRequest(new { error = WindowClosedError });
@@ -567,7 +575,7 @@ namespace RecruitmentSaaS.Controllers.Api
                 .FirstOrDefaultAsync(c => c.Id == dto.SourceConversationId, ct);
             if (target == null || source == null) return NotFound(new { error = "المحادثة غير موجودة" });
             if (!await CanSeeAsync(target) || !await CanSeeAsync(source))
-                return Forbid();
+                return Denied();
             if (target.Contact.IsBlocked) return BadRequest(new { error = BlockedContactError });
 
             var original = await _context.WhatsAppMessages.AsNoTracking()
@@ -681,7 +689,7 @@ namespace RecruitmentSaaS.Controllers.Api
                 .FirstOrDefaultAsync(c => c.Id == id);
             if (conversation == null) return NotFound();
             if (!await CanSeeAsync(conversation))
-                return Forbid();
+                return Denied();
             if (conversation.Contact.IsBlocked) return BadRequest(new { error = BlockedContactError });
             if (await WindowClosesAtAsync(conversation.Id) == null)
                 return BadRequest(new { error = WindowClosedError });
@@ -765,7 +773,7 @@ namespace RecruitmentSaaS.Controllers.Api
             var conversation = await _context.WhatsAppConversations.FirstOrDefaultAsync(c => c.Id == id);
             if (conversation == null) return NotFound();
             if (!await CanSeeAsync(conversation))
-                return Forbid();
+                return Denied();
 
             // An assigned chat stays unread until its own salesperson opens it, so an Admin or manager
             // looking at it does not hide new customer messages from the salesperson.
@@ -795,7 +803,7 @@ namespace RecruitmentSaaS.Controllers.Api
             var conversation = await _context.WhatsAppConversations.FirstOrDefaultAsync(c => c.Id == id);
             if (conversation == null) return NotFound();
             if (!await CanSeeAsync(conversation))
-                return Forbid();
+                return Denied();
             if (dto.AgentId.HasValue && !await CanSeeAgentAsync(dto.AgentId.Value))
                 return BadRequest(new { error = "تقدر تحوّل بس لموظفين في فريقك" });
             if (!dto.AgentId.HasValue && (await VisibilityAsync()).Agents != null)
@@ -897,7 +905,7 @@ namespace RecruitmentSaaS.Controllers.Api
                 .Include(c => c.Contact)
                 .FirstOrDefaultAsync(c => c.Id == id, ct);
             if (conversation == null) return NotFound();
-            if (!await CanSeeAsync(conversation)) return Forbid();
+            if (!await CanSeeAsync(conversation)) return Denied();
             if (conversation.Contact.IsBlocked == dto.Blocked)
                 return Ok(new { conversation.Id, isBlocked = dto.Blocked });
 
@@ -1019,7 +1027,7 @@ namespace RecruitmentSaaS.Controllers.Api
                 .Include(c => c.WhatsAppAccount).Include(c => c.Contact).Include(c => c.Lead).Include(c => c.AssignedSalesAgent)
                 .FirstOrDefaultAsync(c => c.Id == id);
             if (conversation == null) return NotFound();
-            if (!await CanSeeAsync(conversation)) return Forbid();
+            if (!await CanSeeAsync(conversation)) return Denied();
             if (conversation.Contact.IsBlocked) return BadRequest(new { error = BlockedContactError });
             if (await WindowClosesAtAsync(conversation.Id) != null) return BadRequest(new { error = ClosedOnlyError });
 
@@ -1056,7 +1064,7 @@ namespace RecruitmentSaaS.Controllers.Api
                 .Include(c => c.WhatsAppAccount).Include(c => c.Contact)
                 .FirstOrDefaultAsync(c => c.Id == id);
             if (conversation == null) return NotFound();
-            if (!await CanSeeAsync(conversation)) return Forbid();
+            if (!await CanSeeAsync(conversation)) return Denied();
             if (conversation.Contact.IsBlocked) return BadRequest(new { error = BlockedContactError });
             if (await WindowClosesAtAsync(conversation.Id) != null) return BadRequest(new { error = ClosedOnlyError });
 
@@ -1125,7 +1133,7 @@ namespace RecruitmentSaaS.Controllers.Api
             var conversation = await _context.WhatsAppConversations.Include(c => c.Contact).FirstOrDefaultAsync(c => c.Id == id);
             if (conversation == null) return NotFound();
             if (!await CanSeeAsync(conversation))
-                return Forbid();
+                return Denied();
 
             DateTime? at = null;
             if (!string.IsNullOrWhiteSpace(dto.At))
@@ -1152,7 +1160,7 @@ namespace RecruitmentSaaS.Controllers.Api
             var conversation = await _context.WhatsAppConversations.FirstOrDefaultAsync(c => c.Id == id);
             if (conversation == null) return NotFound();
             if (!await CanSeeAsync(conversation))
-                return Forbid();
+                return Denied();
 
             conversation.Status = dto.Status;
             conversation.UpdatedAt = DateTime.UtcNow;
@@ -1175,7 +1183,7 @@ namespace RecruitmentSaaS.Controllers.Api
             var conversation = await _context.WhatsAppConversations.FirstOrDefaultAsync(c => c.Id == id);
             if (conversation == null) return NotFound();
             if (!await CanSeeAsync(conversation))
-                return Forbid();
+                return Denied();
 
             var previousStage = conversation.LeadStage;
             conversation.LeadStage = dto.LeadStage;
@@ -1209,7 +1217,7 @@ namespace RecruitmentSaaS.Controllers.Api
             var conversation = await _context.WhatsAppConversations.AsNoTracking().FirstOrDefaultAsync(c => c.Id == id);
             if (conversation == null) return NotFound();
             if (!await CanSeeAsync(conversation))
-                return Forbid();
+                return Denied();
 
             var notes = await _context.ConversationNotes
                 .AsNoTracking()
@@ -1236,7 +1244,7 @@ namespace RecruitmentSaaS.Controllers.Api
             var conversation = await _context.WhatsAppConversations.FirstOrDefaultAsync(c => c.Id == id);
             if (conversation == null) return NotFound();
             if (!await CanSeeAsync(conversation))
-                return Forbid();
+                return Denied();
 
             var note = new ConversationNote
             {
@@ -1279,7 +1287,7 @@ namespace RecruitmentSaaS.Controllers.Api
             var conversation = await _context.WhatsAppConversations.FirstOrDefaultAsync(c => c.Id == id);
             if (conversation == null) return NotFound();
             if (!await CanSeeAsync(conversation))
-                return Forbid();
+                return Denied();
 
             var assignedToId = dto.AssignedToId ?? conversation.AssignedSalesAgentId ?? CurrentUserId;
 

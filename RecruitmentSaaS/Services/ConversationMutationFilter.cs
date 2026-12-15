@@ -23,7 +23,13 @@ public sealed class ConversationMutationFilter(RecruitmentCrmContext db, AiSales
         { await next(); return; }
         var visibility = await WhatsAppScope.ForUserAsync(db, user.FindFirstValue(ClaimTypes.Role), actor);
         if (!await db.WhatsAppConversations.ApplyVisibility(visibility).AnyAsync(c => c.Id == id))
-        { context.Result = new ForbidResult(); return; }
+        {
+            // A salesperson reaching a chat the AI holds gets a clear reason, not an unexplained error.
+            context.Result = WhatsAppScope.IsHeldByAi(chat.AssignedSalesAgentId, chat.AssignedAiSalesAgentId)
+                ? new ObjectResult(new { error = WhatsAppScope.HeldByAiMessage, heldByAi = true }) { StatusCode = 403 }
+                : new ForbidResult();
+            return;
+        }
         var transfer = context.RouteData.Values["action"]?.ToString() == "Assign";
         if (transfer && !WhatsAppAuthorization.CanAssignOrTransfer(user.FindFirstValue(ClaimTypes.Role)))
         { context.Result = new ForbidResult(); return; }

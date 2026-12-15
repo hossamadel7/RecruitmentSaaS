@@ -102,18 +102,26 @@ namespace RecruitmentSaaS.Services
                 : query.Where(c => (c.AssignedSalesAgentId != null && agents.Contains(c.AssignedSalesAgentId.Value)
                                     && (!shared.Contains(c.AssignedSalesAgentId.Value) || (c.Lead != null && c.Lead.TeamManagerId != null
                                         ? c.Lead.TeamManagerId == leader : accounts.Contains(c.WhatsAppAccountId))))
-                                || (c.AssignedSalesAgentId == null && c.PendingTeamManagerId == leader)
+                                // A chat the AI holds stays out of sales' inbox until the AI hands it over.
+                                || (c.AssignedSalesAgentId == null && c.AssignedAiSalesAgentId == null && c.PendingTeamManagerId == leader)
                                 || (c.AssignedSalesAgentId == null && c.AssignedAiSalesAgentId == null && c.PendingTeamManagerId == null && accounts.Contains(c.WhatsAppAccountId)));
         }
 
         public static bool CanSee(WhatsAppVisibility v, Guid? assignedAgentId, Guid? pendingTeamManagerId, Guid accountId, Guid? aiAgentId = null, Guid? leadTeamManagerId = null)
         {
             if (v.SeesAll || v.Agents == null) return true;
+            if (IsHeldByAi(assignedAgentId, aiAgentId)) return false;   // only admins watch the AI's chats
             if (assignedAgentId.HasValue) return v.Agents.Contains(assignedAgentId.Value)
                 && (v.TeamLeaderId == null || !v.SharedAgents.Contains(assignedAgentId.Value) || (leadTeamManagerId != null ? leadTeamManagerId == v.TeamLeaderId : v.TeamAccountIds.Contains(accountId)));
             if (pendingTeamManagerId != null) return pendingTeamManagerId == v.TeamLeaderId;   // a team's waiting chat: that team only
             return aiAgentId == null && v.TeamLeaderId != null && v.TeamAccountIds.Contains(accountId);           // not taken yet: the number's team
         }
+
+        /// <summary>The AI sales assistant holds this chat (no salesperson on it).</summary>
+        public static bool IsHeldByAi(Guid? assignedAgentId, Guid? aiAgentId) => aiAgentId != null && assignedAgentId == null;
+
+        /// <summary>What a salesperson is told when they reach a chat the AI holds.</summary>
+        public const string HeldByAiMessage = "المحادثة دي بيتابعها حد تاني من الفريق دلوقتي، ولو احتاجت متابعة منك هتتحول لك تلقائي.";
 
         /// <summary>For agent-only checks (who a chat may be given to).</summary>
         public static bool CanSee(List<Guid>? visibleAgents, Guid? agentId) =>

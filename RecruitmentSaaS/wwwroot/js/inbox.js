@@ -382,6 +382,14 @@
             markRead(id);
             watchConversation(id);
         } catch (e) {
+            if (e && e.body && e.body.heldByAi) {
+                // Someone else on the team (the AI assistant) is handling this chat: say so plainly and drop it from the list.
+                document.getElementById('chat-messages').innerHTML = '<div class="inbox-empty-state"><i class="bi bi-person-lock"></i><div>' + esc(e.body.error) + '</div></div>';
+                state.conversations = (state.conversations || []).filter(function (c) { return c.id !== id; });
+                renderConversationList();
+                alert(e.body.error);
+                return;
+            }
             document.getElementById('chat-messages').innerHTML = '<div class="inbox-empty-state"><i class="bi bi-exclamation-triangle"></i><div>تعذر تحميل المحادثة</div></div>';
         }
     }
@@ -810,6 +818,7 @@
         } catch (e) {
             // Not sent: sending it again is the right thing, don't warn about it
             if (lastSent[conversationId] && lastSent[conversationId].text === text) delete lastSent[conversationId];
+            if (e && e.body && e.body.heldByAi) alert(e.body.error); // the AI assistant is handling this chat
             if (!tempRow.isConnected) return;
             tempRow.outerHTML = renderBubble({
                 id: tempId, direction: 2, status: 6, textBody: text, senderUserName: USER.name,
