@@ -139,6 +139,80 @@ public sealed class AiSalesControlService(RecruitmentCrmContext db, IOptions<AiS
         return true;
     }
 
+    /// <summary>
+    /// The AI couldn't answer (handoff draft or a failed generation): end its assignment and give the chat to a
+    /// salesperson, its former owner when still active, otherwise the next one in the team's (or company's) rotation.
+    /// Returns the salesperson's id, or null when the chat was no longer with the AI or nobody could take it.
+    /// </summary>
+    public async Task<Guid?> HandOffToSalesAsync(Guid conversationId, string reason, CancellationToken ct, string? activity = null)
+    {
+        await using var chatLock = await ConversationLock.AcquireAsync(db, "conversation:" + conversationId, ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var chat = await db.WhatsAppConversations.SingleOrDefaultAsync(c => c.Id == conversationId, ct);
+        if (chat?.AssignedAiSalesAgentId == null) return null;
+        var team = await db.AiSalesAgents.Where(a => a.Id == chat.AssignedAiSalesAgentId).Select(a => a.TeamManagerId).SingleOrDefaultAsync(ct);
+        await TakeOverLockedAsync(chat, null, reason, ct);
+        if (!await ReleaseLockedAsync(chat, null, reason, ct)) { chat.AssignedAiSalesAgentId = null; }
+        var lead = chat.LeadId == null ? null : await db.Leads.SingleOrDefaultAsync(l => l.Id == chat.LeadId, ct);
+        var salesId = chat.AssignedSalesAgentId ?? lead?.AssignedSalesId;
+        if (salesId == null)
+        {
+            salesId = team != null
+                ? await LeadDistributor.NextTeleSalesAsync(db, db.Users.Where(u => u.ManagerId == team || u.TeamMemberships.Any(m => m.ManagerId == team)),
+                    LeadDistributor.TeamScope(team.Value), ct)
+                : await LeadDistributor.NextTeleSalesAsync(db, db.Users, LeadDistributor.AllScope, ct);
+        }
+        if (salesId != null)
+        {
+            chat.AssignedSalesAgentId = salesId; chat.PendingTeamManagerId = null;
+            if (lead != null && lead.AssignedAiSalesAgentId == null) lead.AssignedSalesId ??= salesId;
+        }
+        chat.UpdatedAt = DateTime.UtcNow;
+        if (lead != null)
+            db.LeadActivities.Add(new LeadActivity
+            {
+                Id = Guid.NewGuid(), LeadId = lead.Id, ActivityType = 8, ActorType = 2, CreatedAt = DateTime.UtcNow,
+                Description = (activity ?? "المساعد الافتراضي حوّل المحادثة لفريق المبيعات لأنه معرفش يرد")
+                    + (salesId != null ? "" : "، ومفيش موظف مبيعات متاح يستلمها")
+            });
+        await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+        return salesId;
+    }
+
+    /// <summary>
+    /// After an AI reply is sent, move the lead forward (never back): جديد → تم التواصل; the customer answered the AI →
+    /// استجاب; asked about salary, cost, papers, address or applying, or said they'll come → مهتم. Appointment and later
+    /// statuses (5+) stay with sales. Returns the new status, or null when nothing changed.
+    /// </summary>
+    public async Task<byte?> AdvanceLeadStatusAfterAiReplyAsync(Guid conversationId, Guid incomingMessageId, CancellationToken ct)
+    {
+        await using var chatLock = await ConversationLock.AcquireAsync(db, "conversation:" + conversationId, ct);
+        var chat = await db.WhatsAppConversations.AsNoTracking().SingleOrDefaultAsync(c => c.Id == conversationId, ct);
+        var lead = chat?.LeadId == null ? null : await db.Leads.SingleOrDefaultAsync(l => l.Id == chat.LeadId, ct);
+        if (lead == null || lead.Status >= 4 || lead.IsConverted || lead.IsDuplicate) return null;
+        var incoming = await db.WhatsAppMessages.AsNoTracking().SingleOrDefaultAsync(m => m.Id == incomingMessageId, ct);
+        if (incoming == null) return null;
+        byte target = 2;
+        if (await db.WhatsAppMessages.AnyAsync(m => m.ConversationId == conversationId && m.SenderAiSalesAgentId != null &&
+                m.CreatedAt < incoming.CreatedAt, ct)) target = 3;
+        if (ShowsInterest(IntakeScript.Normalize(incoming.TextBody))) target = 4;
+        if (target <= lead.Status) return null;
+        string Name(byte s) => s switch { 1 => "جديد", 2 => "تم التواصل", 3 => "استجاب", 4 => "مهتم", _ => s.ToString() };
+        var now = DateTime.UtcNow;
+        db.LeadActivities.Add(new LeadActivity
+        {
+            Id = Guid.NewGuid(), LeadId = lead.Id, ActivityType = 4, ActorType = 2, CreatedAt = now,
+            Description = $"تغيير الحالة من {Name(lead.Status)} إلى {Name(target)} (تلقائي من المساعد الافتراضي)"
+        });
+        lead.Status = target; lead.UpdatedAt = now; lead.LastContactedAt = now;
+        await db.SaveChangesAsync(ct);
+        return target;
+    }
+
+    /// <summary>Salary, cost, papers, address/visit or applying questions, or saying they'll come. Takes normalized text.</summary>
+    internal static bool ShowsInterest(string text) => System.Text.RegularExpressions.Regex.IsMatch(text,
+        @"راتب|مرتب|الماهيه|تكلف|السعر|بكام|المبلغ|فلوس|الرسوم|مصاريف|العقد|اوراق|الورق|المطلوب|مطلوب ايه|عنوان|العنوان|فين المكتب|مكانكم|لوكيشن|اقدم|التقديم|اتقدم|اسافر امتي|هاجي|هجيلكم|هاجيلكم|هنزل|هعدي|هروح المكتب|جاي بكره|جاي النهارده|ميعاد");
+
     // Caller holds the conversation lock. Also used for ordinary staff sends and mobile-app echoes.
     public async Task TakeOverLockedAsync(WhatsAppConversation chat, Guid? actorId, string reason, CancellationToken ct)
     {
@@ -162,14 +236,20 @@ public sealed class AiSalesControlService(RecruitmentCrmContext db, IOptions<AiS
             Change(control, ConversationControllerMode.Assisted, null, "IntakeCompleted", "Existing intake data retained; shadow only.");
     }
 
+    /// <summary>The owner's routing rule: 41–44 go to the AI (sold Oman). 20–44 from a Turkey ad also go to the AI,
+    /// which offers Oman because Turkey takes only 45+. Everyone else under 45 (20–40, under 20) stays with human sales.</summary>
+    public static bool AiHandlesAge(byte? age, string? adCountry) =>
+        age is >= 41 and <= 44 || (age is >= 20 and <= 44 && adCountry == "تركيا");
+
     /// <summary>
-    /// Routes an under-age lead to the active AI attached to this WhatsApp number. The caller owns
-    /// the conversation lock and transaction (the intake completion path).
+    /// Routes an AI-eligible lead (see <see cref="AiHandlesAge"/>) to the active AI attached to this WhatsApp number.
+    /// The caller owns the conversation lock and transaction (the intake completion path).
     /// </summary>
     public async Task<AiSalesAgent?> TryAssignUnderAgeLockedAsync(Lead lead, WhatsAppConversation chat,
         byte ageThreshold, string sourceReference, CancellationToken ct)
     {
         if (!Options.Enabled || Options.TenantId == Guid.Empty || lead.Age == null || lead.Age >= ageThreshold ||
+            !AiHandlesAge(lead.Age, lead.AdCountry) ||
             lead.IsConverted || lead.IsDuplicate || lead.Status is 6 or 7 or 8 or 9 ||
             await db.WhatsAppContacts.AsNoTracking().AnyAsync(c => c.Id == chat.ContactId && c.IsBlocked, ct))
             return null;

@@ -21,6 +21,11 @@ public static class AiSalesReplyPolicy
             return new(AiSalesLanguage.SafeLocal("thinking", language), "acknowledgement", "Customer needs time; no pressure.", false, [], "local-policy");
         return null; // Business replies must be generated in the customer's language from current facts.
     }
+    /// <summary>Saudi, Armenia, free visas, the Gulf or Europe. Turkey is not here: an under-45 lead asking about Turkey
+    /// is told Turkey takes 45+ and offered Oman by the model. Takes normalized text (IntakeScript.Normalize).</summary>
+    internal static bool AsksAboutOtherMarket(string text, string destination) =>
+        Regex.IsMatch(text, @"(?<!\p{L})(?:ال)?(?:سعودي\p{L}*|ارميني\p{L}*|ارمين\p{L}*|امارات|كويت|قطر|اوروبا|روسيا|دبي|ليبيا|العراق|الاردن)(?!\p{L})|(?:تاشير\p{L}*|فيزا|فيز)\s+حر\p{L}*");
+
     private static AiDraftProposal? CreateEgyptian(AiSalesContext context)
     {
         var latest = context.RecentMessages.LastOrDefault();
@@ -31,6 +36,10 @@ public static class AiSalesReplyPolicy
             return Local("حاضر يا فندم، نحترم رغبتك في عدم المتابعة.", "stop", "Customer declined contact; staff must handle the stop request.");
         if (IntakeScript.WantsPerson(text))
             return Local("حاضر يا فندم، طلبك محتاج متابعة من موظف.", "handoff", "Customer requested a person; do not condition handoff on another sales question.");
+        // Owner's rule: the AI sells only the lead's destination; any other market goes to a salesperson.
+        if (context.DestinationCountry is "عمان" or "تركيا" && AsksAboutOtherMarket(text, context.DestinationCountry))
+            return Local("تمام يا فندم، هخلّي زميلي في فريق المبيعات يكلم حضرتك عن الفرص دي بالتفصيل.", "handoff",
+                "Customer asked about a market other than the lead's destination; sales handles other countries.");
 
         // Bounded conversational acts: do not let a generic sales pitch override a request for time.
         // A mixed question (e.g. "هفكر بس السكن عليكم؟") must still reach the provider.

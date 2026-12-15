@@ -76,17 +76,21 @@ public sealed class AiSalesDraftService(RecruitmentCrmContext db, AiSalesControl
             proposal = AiSalesReplyPolicy.Create(context);
             if (proposal?.NeedsHuman == true && proposal.Intent == "handoff" && context.Knowledge.Any(k => k.Title.StartsWith("ADMIN_CUSTOMER_ONLY:")) &&
                 !IntakeScript.WantsPerson(IntakeScript.Normalize(context.RecentMessages.Last().Text))) proposal = null;
-            if (proposal == null && context.RecentMessages.Reverse().TakeWhile(m => m.Speaker == "customer").Any(m => m.Type is not ("Text" or "TranscribedAudio")))
+            var turn = context.RecentMessages.Reverse().TakeWhile(m => m.Speaker == "customer").ToArray();
+            // An emoji reaction is not a file: "👍 + a typed question" must be answered, not met with "وصلني الملف".
+            var turnHasMedia = turn.Any(m => m.Type is not ("Text" or "TranscribedAudio" or "Reaction"));
+            var turnIsReactionOnly = turn.Length > 0 && turn.All(m => m.Type == "Reaction");
+            if (proposal == null && (turnHasMedia || turnIsReactionOnly))
             {
-                var customerTurn = context.RecentMessages.Reverse().TakeWhile(m => m.Speaker == "customer").ToArray();
+                var customerTurn = turn.Where(m => m.Type != "Reaction").ToArray();
                 var voiceOnly = customerTurn
                     .All(m => m.Type is "Text" or "TranscribedAudio" or "Audio");
-                var reactionOnly = customerTurn.All(m => m.Type == "Reaction");
-                proposal = voiceOnly
-                    ? new(AiSalesLanguage.SafeLocal("media", context.Language ?? "ar-EG"), "acknowledgement",
-                        "Audio awaits interpretation; request written clarification without a staff handoff.", false, [], "local-policy")
-                    : reactionOnly
-                        ? new("شكرًا يا فندم.", "handoff", "A reaction does not require an automatic follow-up.", true, [], "local-policy")
+                var reactionOnly = turnIsReactionOnly;
+                proposal = reactionOnly
+                    ? new("شكرًا يا فندم.", "handoff", "A reaction does not require an automatic follow-up.", true, [], "local-policy")
+                    : voiceOnly
+                        ? new(AiSalesLanguage.SafeLocal("media", context.Language ?? "ar-EG"), "acknowledgement",
+                            "Audio awaits interpretation; request written clarification without a staff handoff.", false, [], "local-policy")
                         : new("وصلني الملف يا فندم. ممكن تكتبلي طلبك أو مهنتك عشان أقدر أساعدك بدقة؟", "acknowledgement",
                             "Media awaits interpretation; request written clarification without stopping the sales conversation.", false, [], "local-policy");
             }
@@ -101,14 +105,18 @@ public sealed class AiSalesDraftService(RecruitmentCrmContext db, AiSalesControl
                 {
                     // Never send unsupported wording or loop on the old generic fallback. Be transparent,
                     // preserve momentum, and ask for one concrete clarification only when it is still missing.
-                    var next = string.IsNullOrWhiteSpace(context.Customer.Profession)
+                    var missing = string.IsNullOrWhiteSpace(context.Customer.Profession)
                         ? "ممكن تكتبلي مهنتك عشان أوجّهك صح؟"
-                        : context.Customer.Age == null
-                            ? "ممكن تكتبلي سنك عشان أوجّهك صح؟"
-                            : $"مش عندي معلومة مؤكدة عن النقطة دي حاليًا، ومش هقول لحضرتك حاجة غير متأكدة. تحب أكمل معاك في الوظائف المعتمدة في {context.DestinationCountry}؟";
-                    proposal = new(next, "qualification",
-                        $"Provider result rejected by {ex.Message}; replaced with a destination-aware, claim-free next step.",
-                        false, [], "local-policy", proposal.InputTokens, proposal.OutputTokens);
+                        : context.Customer.Age == null ? "ممكن تكتبلي سنك عشان أوجّهك صح؟" : null;
+                    // Owner's rule: when the AI can't answer, a salesperson takes over. Never loop a
+                    // "no confirmed information" line at the customer (it repeated 37 times in one day).
+                    proposal = missing != null
+                        ? new(missing, "qualification",
+                            $"Provider result rejected by {ex.Message}; asked for the missing intake detail.",
+                            false, [], "local-policy", proposal.InputTokens, proposal.OutputTokens)
+                        : new("تمام يا فندم، هخلّي زميلي في فريق المبيعات يرد على حضرتك بالتفاصيل دي.", "handoff",
+                            $"Provider result rejected by {ex.Message}; no approved fact answers this, so a salesperson takes over.",
+                            true, [], "local-policy", proposal.InputTokens, proposal.OutputTokens);
                 }
             }
         }
@@ -236,6 +244,9 @@ public sealed class AiSalesDraftService(RecruitmentCrmContext db, AiSalesControl
             "تركيا" => new[] { "عمان", "السعوديه", "ارمينيا" },
             _ => []
         };
+        // Turkey may be named in an Oman chat only to say it takes 45+ (owner's rule for under-45 Turkey-ad leads).
+        if (context.DestinationCountry == "عمان" && normalizedReply.Contains("45"))
+            foreignCountries = foreignCountries.Where(c => c != "تركيا").ToArray();
         if (foreignCountries.Any(normalizedReply.Contains)) throw new AiSalesProviderException("DestinationMismatch");
         if (AiSalesContextService.Redact(p.Reply) != p.Reply) throw new AiSalesProviderException("SensitiveOutput");
     }

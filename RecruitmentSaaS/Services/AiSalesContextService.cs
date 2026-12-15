@@ -92,11 +92,14 @@ public sealed class AiSalesContextService(RecruitmentCrmContext db, AiSemanticKn
 
     internal static string ResolveDestinationCountry(string? configuredCountry, byte? age)
     {
+        // Age decides first: Turkey takes only 45+, so anyone younger is sold Oman even when the
+        // lead came from a Turkey ad or its form said Turkey. The configured country only fills in a missing age.
+        if (age is < 45) return "عمان";
+        if (age is >= 45) return "تركيا";
         var normalized = IntakeScript.Normalize(configuredCountry ?? "");
         if (normalized.Contains("عمان")) return "عمان";
         if (normalized.Contains("تركيا")) return "تركيا";
-        // The current business routing rule: under 45 -> Oman; 45 and over -> Turkey.
-        return age is < 45 ? "عمان" : age is >= 45 ? "تركيا" : "غير محدد";
+        return "غير محدد";
     }
 
     internal static bool MatchesDestination(string text, string destinationCountry)

@@ -399,7 +399,9 @@ namespace RecruitmentSaaS.Services
 
             var toRotation = currentAgent == null
                 && conversation.IntakeAge != null
-                && (atOrAboveAge || settings.AiUnderAgeToRotation);
+                && (atOrAboveAge || settings.AiUnderAgeToRotation
+                    // Under 45 but not the AI's (20–40, under 20): human sales, never left waiting for the AI.
+                    || !AiSalesControlService.AiHandlesAge(conversation.IntakeAge, lead.AdCountry));
 
             Guid? agentId = currentAgent;
             if (agentId == null && lead.AdCountry != null)

@@ -38,9 +38,62 @@ public sealed class ReplyPolicyTests
     [InlineData("عُمان", 31, "عمان")]
     [InlineData("", 44, "عمان")]
     [InlineData(null, 45, "تركيا")]
-    [InlineData("تركيا", 30, "تركيا")]
-    public void Destination_uses_explicit_lead_value_then_the_45_year_routing_rule(string? configured, byte age, string expected)
+    [InlineData("تركيا", 30, "عمان")]   // Turkey ad/form but under 45: Turkey won't take them, sell Oman
+    [InlineData("عمان", 50, "تركيا")]
+    public void Destination_follows_the_45_year_rule_before_any_stated_country(string? configured, byte age, string expected)
         => Assert.Equal(expected, AiSalesContextService.ResolveDestinationCountry(configured, age));
+
+    [Theory]
+    [InlineData("تركيا", null, "تركيا")]
+    [InlineData(null, null, "غير محدد")]
+    public void Without_an_age_the_stated_country_decides(string? configured, byte? age, string expected)
+        => Assert.Equal(expected, AiSalesContextService.ResolveDestinationCountry(configured, age));
+
+    [Theory]
+    [InlineData((byte)45, null, false)]
+    [InlineData((byte)44, null, true)]
+    [InlineData((byte)41, null, true)]
+    [InlineData((byte)40, null, false)]
+    [InlineData((byte)25, null, false)]
+    [InlineData((byte)25, "تركيا", true)]
+    [InlineData((byte)20, "تركيا", true)]
+    [InlineData((byte)19, "تركيا", false)]
+    [InlineData((byte)19, null, false)]
+    [InlineData((byte)30, "عمان", false)]
+    public void Only_41_to_44_or_20_to_44_from_a_Turkey_ad_go_to_the_AI(byte age, string? adCountry, bool expected)
+        => Assert.Equal(expected, AiSalesControlService.AiHandlesAge(age, adCountry));
+
+    [Theory]
+    [InlineData("ولو في عرض السعوديه المفروض اعرف العقد", true)]
+    [InlineData("فيه شغل في أرمينيا؟", true)]
+    [InlineData("عندكم تأشيرة حرة؟", true)]
+    [InlineData("ينفع دبي او غيرها", true)]
+    [InlineData("انا معايا مؤهل ادبي", false)]
+    [InlineData("تركيا طالبه إيه", false)]
+    [InlineData("عمان اي نظامها", false)]
+    public void Other_markets_are_recognised_but_Turkey_and_Oman_stay_with_the_AI(string message, bool expected)
+        => Assert.Equal(expected, AiSalesReplyPolicy.AsksAboutOtherMarket(IntakeScript.Normalize(message), "عمان"));
+
+    [Theory]
+    [InlineData("طيب المرتب كام والسكن", true)]
+    [InlineData("التكلفه كام", true)]
+    [InlineData("العنوان حضرتك", true)]
+    [InlineData("اتقدم ازاي", true)]
+    [InlineData("هروح المكتب إن شاء الله", true)]
+    [InlineData("تمام", false)]
+    [InlineData("شكرا", false)]
+    public void Interest_is_recognised_from_salary_cost_address_or_coming(string message, bool expected)
+        => Assert.Equal(expected, AiSalesControlService.ShowsInterest(IntakeScript.Normalize(message)));
+
+    [Fact]
+    public void A_question_about_another_country_hands_the_chat_to_sales()
+    {
+        var context = new AiSalesContext(new(null, 42, "نجار", null, null, "", 0),
+            [new(Guid.NewGuid(), "customer", "Text", "طيب فيه شغل في السعودية؟", DateTime.UtcNow)], [], "ar-EG", DestinationCountry: "عمان");
+        var reply = AiSalesReplyPolicy.Create(context)!;
+        Assert.Equal("handoff", reply.Intent);
+        Assert.True(reply.NeedsHuman);
+    }
 
     [Fact]
     public void Destination_filter_keeps_only_neutral_and_matching_market_knowledge()

@@ -39,12 +39,31 @@ public sealed class AiAutomaticReplyService(RecruitmentCrmContext db, AiSalesCon
         // Ignore delivery/read receipts and do not answer a turn already followed by a staff or AI message.
         if (await db.WhatsAppMessages.AnyAsync(m => m.ConversationId == id && m.Direction == 2 && m.CreatedAt >= incoming.CreatedAt, ct)) return;
         if (await db.AiOutboundIntents.AnyAsync(i => i.ConversationId == id && (i.State == "Sending" || i.State == "Unknown"), ct)) return;
+        // A bare emoji reaction (👍, ❤️) needs no reply, and must not be read as "the AI can't answer" and handed off.
+        if (incoming.MessageType == (byte)WhatsAppMessageType.Reaction) return;
         var key = $"auto:{id}:{incoming.Id}:{control.OwnershipVersion}";
         var draft = await drafts.GenerateAutomaticallyAsync(id, control.OwnershipVersion, key, ct);
-        if (draft.NeedsHuman || draft.Status is not (AiDraftStatus.ReviewRequired or AiDraftStatus.AutomaticallyApproved)) return;
+        // Owner's rule: if the AI can't answer (it asked for a human, or generation failed), a salesperson takes the chat
+        // now instead of it sitting silently with the AI. A stale draft only means the chat changed; the next turn retries.
+        if ((draft.NeedsHuman && draft.Status != AiDraftStatus.Stale) || draft.Status == AiDraftStatus.Failed)
+        {
+            // A private Admin question was just raised for this message: wait for that answer instead.
+            if (adminOptions?.Value.PrivateRoutingEnabled == true && await db.AiAdminClarifications.AnyAsync(r =>
+                r.TenantId == controls.Options.TenantId && r.ConversationId == id && r.CustomerMessageId == incoming.Id, ct)) return;
+            await controls.HandOffToSalesAsync(id, draft.Status == AiDraftStatus.Failed
+                ? "AI reply failed (" + (draft.ErrorCode ?? "unknown") + "); handed to sales."
+                : "AI could not answer (" + draft.Intent + "); handed to sales.", ct);
+            return;
+        }
+        if (draft.Status is not (AiDraftStatus.ReviewRequired or AiDraftStatus.AutomaticallyApproved)) return;
         await drafts.ApproveAutomaticallyAsync(draft.Id, ct);
         var intent = await dispatch.QueueAutomaticallyAsync(draft.Id, control.OwnershipVersion, key, ct);
-        await dispatch.DispatchAutomaticallyAsync(intent.Id, ct);
+        intent = await dispatch.DispatchAutomaticallyAsync(intent.Id, ct);
+        if (intent.State == "Sent")
+            await controls.AdvanceLeadStatusAfterAiReplyAsync(id, incoming.Id, ct);
+        else if (intent.State is "Failed" or "Blocked" or "Invalidated")
+            // The reply never reached the customer: a salesperson takes over rather than the chat stalling.
+            await controls.HandOffToSalesAsync(id, "AI reply was not delivered (" + intent.State + " " + (intent.ErrorCode ?? "") + "); handed to sales.", ct);
     }
 }
 
