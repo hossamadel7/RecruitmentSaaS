@@ -77,4 +77,55 @@ public sealed partial class FoundationTests
             Assert.True(await db.LeadActivities.AnyAsync(a => a.LeadId == s.Lead && a.Description.StartsWith("رجعت للمبيعات")));
         }
     }
+
+    [Fact]
+    public async Task An_AI_chat_that_expires_after_48_quiet_hours_goes_to_sales_instead_of_nobody()
+    {
+        var s = await AssignedToAiAsync();
+        await using (var db = fixture.Create())
+        {
+            var chat = await db.WhatsAppConversations.SingleAsync(c => c.Id == s.Chat);
+            Assert.NotNull(await Control(db, s).HandOffToSalesAsync(s.Chat, "AI assignment expired after 48 hours without activity; handed to sales.", default,
+                "المحادثة اتحولت لفريق المبيعات لأن مفيش رسايل مع المساعد الآلي من 48 ساعة"));
+        }
+        await using (var db = fixture.Create())
+        {
+            var chat = await db.WhatsAppConversations.SingleAsync(c => c.Id == s.Chat);
+            Assert.Null(chat.AssignedAiSalesAgentId);
+            Assert.NotNull(chat.AssignedSalesAgentId);
+            Assert.Empty(await AiAssignmentLifecycleService.FindOwnerlessAfterExpiryAsync(db, s.Tenant, default));
+        }
+    }
+
+    [Fact]
+    public async Task A_chat_an_older_expiry_left_with_nobody_gets_a_salesperson_once()
+    {
+        var s = await AssignedToAiAsync();
+        await using (var db = fixture.Create())
+        {
+            // What expiry used to do: end the assignment and leave the chat with no one.
+            var assignment = await db.AiLeadAssignments.SingleAsync(a => a.ConversationId == s.Chat && a.EndedAt == null);
+            assignment.EndedAt = DateTime.UtcNow;
+            var chat = await db.WhatsAppConversations.SingleAsync(c => c.Id == s.Chat);
+            chat.AssignedAiSalesAgentId = null; chat.AssignedSalesAgentId = null; chat.PendingTeamManagerId = null;
+            var lead = await db.Leads.SingleAsync(l => l.Id == s.Lead);
+            lead.AssignedAiSalesAgentId = null;
+            db.AiControlAudits.Add(new AiControlAudit { TenantId = assignment.TenantId, ConversationId = s.Chat,
+                Event = "AssignmentExpiredInactive", Reason = "test", OwnershipVersion = 1000 });
+            await db.SaveChangesAsync();
+        }
+        await using (var db = fixture.Create())
+        {
+            var tenant = await db.AiLeadAssignments.Where(a => a.ConversationId == s.Chat).Select(a => a.TenantId).FirstAsync();
+            Assert.Contains(s.Chat, await AiAssignmentLifecycleService.FindOwnerlessAfterExpiryAsync(db, tenant, default));
+            Assert.NotNull(await Control(db, s).AssignOwnerlessAfterAiAsync(s.Chat, "رجعت للمبيعات", default));
+            Assert.DoesNotContain(s.Chat, await AiAssignmentLifecycleService.FindOwnerlessAfterExpiryAsync(db, tenant, default));
+            Assert.Null(await Control(db, s).AssignOwnerlessAfterAiAsync(s.Chat, "رجعت للمبيعات", default)); // already has someone
+        }
+        await using (var db = fixture.Create())
+        {
+            Assert.NotNull((await db.WhatsAppConversations.SingleAsync(c => c.Id == s.Chat)).AssignedSalesAgentId);
+            Assert.Equal(1, await db.LeadActivities.CountAsync(a => a.LeadId == s.Lead && a.Description.StartsWith("رجعت للمبيعات")));
+        }
+    }
 }

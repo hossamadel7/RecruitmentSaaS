@@ -150,18 +150,59 @@ public sealed class AiSalesControlService(RecruitmentCrmContext db, IOptions<AiS
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var chat = await db.WhatsAppConversations.SingleOrDefaultAsync(c => c.Id == conversationId, ct);
         if (chat?.AssignedAiSalesAgentId == null) return null;
+        var salesId = await HandOffToSalesLockedAsync(chat, reason, activity, ct);
+        await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+        return salesId;
+    }
+
+    /// <summary>The body of <see cref="HandOffToSalesAsync"/> for a chat the AI holds. The caller holds the
+    /// conversation lock and transaction, and saves.</summary>
+    public async Task<Guid?> HandOffToSalesLockedAsync(WhatsAppConversation chat, string reason, string? activity, CancellationToken ct)
+    {
         var team = await db.AiSalesAgents.Where(a => a.Id == chat.AssignedAiSalesAgentId).Select(a => a.TeamManagerId).SingleOrDefaultAsync(ct);
         await TakeOverLockedAsync(chat, null, reason, ct);
         if (!await ReleaseLockedAsync(chat, null, reason, ct)) { chat.AssignedAiSalesAgentId = null; }
         var lead = chat.LeadId == null ? null : await db.Leads.SingleOrDefaultAsync(l => l.Id == chat.LeadId, ct);
-        var salesId = chat.AssignedSalesAgentId ?? lead?.AssignedSalesId;
-        if (salesId == null)
-        {
-            salesId = team != null
-                ? await LeadDistributor.NextTeleSalesAsync(db, db.Users.Where(u => u.ManagerId == team || u.TeamMemberships.Any(m => m.ManagerId == team)),
-                    LeadDistributor.TeamScope(team.Value), ct)
-                : await LeadDistributor.NextTeleSalesAsync(db, db.Users, LeadDistributor.AllScope, ct);
-        }
+        var salesId = chat.AssignedSalesAgentId ?? lead?.AssignedSalesId ?? await NextInRotationAsync(team, ct);
+        GiveToSalesperson(chat, lead, salesId, activity ?? "المساعد الافتراضي حوّل المحادثة لفريق المبيعات لأنه معرفش يرد");
+        return salesId;
+    }
+
+    /// <summary>
+    /// A chat left with nobody (no salesperson, no AI, no team leader waiting) after its AI assignment ended: give it to
+    /// the salesperson who had it before the AI when still active, otherwise the next one in the AI's team rotation.
+    /// Returns the salesperson's id, or null when the chat already has someone or nobody could take it.
+    /// </summary>
+    public async Task<Guid?> AssignOwnerlessAfterAiAsync(Guid conversationId, string activity, CancellationToken ct)
+    {
+        await using var chatLock = await ConversationLock.AcquireAsync(db, "conversation:" + conversationId, ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var chat = await db.WhatsAppConversations.SingleOrDefaultAsync(c => c.Id == conversationId, ct);
+        if (chat == null || chat.AssignedSalesAgentId != null || chat.AssignedAiSalesAgentId != null || chat.PendingTeamManagerId != null)
+            return null;
+        var last = await db.AiLeadAssignments.Where(a => a.ConversationId == chat.Id)
+            .OrderByDescending(a => a.StartedAt).FirstOrDefaultAsync(ct);
+        if (last == null || last.EndedAt == null) return null;
+        var team = await db.AiSalesAgents.Where(a => a.Id == last.AgentId).Select(a => a.TeamManagerId).SingleOrDefaultAsync(ct);
+        var lead = chat.LeadId == null ? null : await db.Leads.SingleOrDefaultAsync(l => l.Id == chat.LeadId, ct);
+        var salesId = await ActiveUserAsync(last.PreviousConversationSalesId, team, ct)
+            ?? await ActiveUserAsync(lead?.AssignedSalesId ?? last.PreviousSalesId, team, ct)
+            ?? await NextInRotationAsync(team, ct);
+        // Nobody to take it: the team leader sees it waiting instead of nobody at all. Without a team, try again later.
+        if (salesId == null && team == null) return null;
+        if (salesId == null) chat.PendingTeamManagerId = team;
+        GiveToSalesperson(chat, lead, salesId, activity);
+        await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+        return salesId;
+    }
+
+    private Task<Guid?> NextInRotationAsync(Guid? team, CancellationToken ct) => team != null
+        ? LeadDistributor.NextTeleSalesAsync(db, db.Users.Where(u => u.ManagerId == team || u.TeamMemberships.Any(m => m.ManagerId == team)),
+            LeadDistributor.TeamScope(team.Value), ct)
+        : LeadDistributor.NextTeleSalesAsync(db, db.Users, LeadDistributor.AllScope, ct);
+
+    private void GiveToSalesperson(WhatsAppConversation chat, Lead? lead, Guid? salesId, string activity)
+    {
         if (salesId != null)
         {
             chat.AssignedSalesAgentId = salesId; chat.PendingTeamManagerId = null;
@@ -172,11 +213,8 @@ public sealed class AiSalesControlService(RecruitmentCrmContext db, IOptions<AiS
             db.LeadActivities.Add(new LeadActivity
             {
                 Id = Guid.NewGuid(), LeadId = lead.Id, ActivityType = 8, ActorType = 2, CreatedAt = DateTime.UtcNow,
-                Description = (activity ?? "المساعد الافتراضي حوّل المحادثة لفريق المبيعات لأنه معرفش يرد")
-                    + (salesId != null ? "" : "، ومفيش موظف مبيعات متاح يستلمها")
+                Description = activity + (salesId != null ? "" : "، ومفيش موظف مبيعات متاح يستلمها")
             });
-        await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
-        return salesId;
     }
 
     /// <summary>
